@@ -1,0 +1,37 @@
+{
+  "name": "kite-agent-firewall",
+  "version": "0.1.0",
+  "description": "Deterministic x402 & EIP-3009 payment security firewall and prompt-injection guard for KiteAI Passport agents (eip155:2366 / eip155:2368)",
+  "type": "module",
+  "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/cxxsheng/kite-agent-firewall.git"
+  },
+  "homepage": "https://github.com/cxxsheng/kite-agent-firewall#readme",
+  "bugs": {
+    "url": "https://github.com/cxxsheng/kite-agent-firewall/issues"
+  },
+  "exports": {
+    ".": "./src/index.mjs"
+  },
+  "bin": {
+    "kite-firewall": "./bin/kite-firewall.mjs"
+  },
+  "scripts": {
+    "test": "node --test tests/*.test.mjs",
+    "check:rpc": "node ./bin/kite-firewall.mjs check-rpc --network testnet"
+  },
+  "keywords": [
+    "kiteai",
+    "x402",
+    "eip-3009",
+    "eip-712",
+    "passport",
+    "agent-security",
+    "firewall"
+  ],
+  "engines": {
+    "node": ">=18.18.0"
+  }
+}

@@ -1,0 +1,33 @@
+# Architecture Overview
+
+`kite-agent-firewall` sits between an autonomous KiteAI Passport agent and external x402-enabled HTTP services. It enforces deterministic, zero-dependency policy checks before any EIP-3009 authorization is signed and before untrusted upstream HTTP responses enter an LLM context.
+
+```text
+Autonomous Agent (Kite Passport)
+           |
+           v
+  kite-agent-firewall
+   ├── 1. Challenge Guard (implemented)
+   │      • Strict base64 + size bounds (<= 16 KiB)
+   │      • x402Version === 2, scheme === "exact"
+   │      • Official Kite chain & token pinning (USDC.e / pieUSD)
+   │      • EIP-712 domain verification (name/version)
+   │      • Exact BigInt price ceiling & safe payTo allowlist
+   ├── 2. Network Verifier (implemented)
+   │      • Read-only HTTPS JSON-RPC eth_chainId / eth_blockNumber
+   ├── 3. EIP-3009 Digest & Session Budget Engine (planned)
+   ├── 4. Manifest Bait-and-Switch & Response IPI Sanitizer (planned)
+   └── 5. Local Guard Proxy, Receipt Verifier & Audit Ledger (planned)
+           |
+           v
+Paid HTTP API (x402)  <--->  Kite Facilitator (facilitator.pieverse.io/v2)
+                                  |
+                                  v
+                       Kite Chain (2366 / 2368)
+```
+
+## Security Design Principles
+1. **Zero runtime dependencies**: Eliminates transitive npm supply-chain exposure.
+2. **Exact integer arithmetic**: All USD-to-token conversions use `BigInt` over decimal strings; binary floats are rejected.
+3. **Fail-closed defaults**: Challenges with unknown networks, mismatched asset contracts, malformed EIP-712 domains, burn addresses, or extreme timeout windows are rejected by default.
+4. **No secret material required**: Read-only RPC diagnostics and offline verification never touch wallet private keys.
