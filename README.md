@@ -16,10 +16,10 @@ Autonomous AI agents paying per-request over HTTP 402 (`PAYMENT-REQUIRED`) are e
 
 ## Official KiteAI Network Constants
 
-| Network | CAIP-2 | Chain ID | Asset | Contract | EIP-712 Domain | RPC |
-|---|---|---|---|---|---|---|
-| KiteAI Mainnet | `eip155:2366` | `2366` (`0x93e`) | `USDC.e` (6 dec) | `0x7aB6f3ed87C42eF0aDb67Ed95090f8bF5240149e` | `Bridged USDC (Kite AI)` / `v2` | `https://rpc.gokite.ai` |
-| KiteAI Testnet | `eip155:2368` | `2368` (`0x940`) | `pieUSD` (18 dec) | `0x38129cf4CE5E183eFF248F42A7D345Bb1B47621A` | `pieUSD` / `v1` | `https://rpc-testnet.gokite.ai` |
+| Network | CAIP-2 | Chain ID | Asset | Contract | EIP-712 Domain | Live `DOMAIN_SEPARATOR` | RPC |
+|---|---|---|---|---|---|---|---|
+| KiteAI Mainnet | `eip155:2366` | `2366` (`0x93e`) | `USDC.e` (6 dec) | `0x7aB6f3ed87C42eF0aDb67Ed95090f8bF5240149e` | `Bridged USDC (Kite AI)` / `v2` | `0x5d955afb663de40bd0780e115f3d5fa9ad612419f55c0c4a177f40b4f0f69a6d` | `https://rpc.gokite.ai` |
+| KiteAI Testnet | `eip155:2368` | `2368` (`0x940`) | `pieUSD` (18 dec) | `0x38129cf4CE5E183eFF248F42A7D345Bb1B47621A` | `pieUSD` / `v1` | `0x05232467797ecde6282391272b5d100ae7d753bdd45f3ff4f895b5c32e76b182` | `https://rpc-testnet.gokite.ai` |
 
 Facilitator endpoint: `https://facilitator.pieverse.io/v2`
 
@@ -71,10 +71,29 @@ node ./bin/kite-firewall.mjs inspect-challenge \
   --json
 ```
 
+### Compute and verify an EIP-3009 `TransferWithAuthorization` digest
+
+Pure-Node Keccak-256 (`Keccak-f[1600]`, `0x01` domain padding) computes EIP-712 domain separators, struct hashes, and `\x19\x01` signing digests offline with zero external dependencies:
+
+```bash
+node ./bin/kite-firewall.mjs digest-eip3009 \
+  --network testnet \
+  --from 0x1111111111111111111111111111111111111111 \
+  --to 0xAbCdEf0123456789aBcDeF0123456789AbCdEf01 \
+  --value 1000000000000000 \
+  --valid-after 1700000000 \
+  --valid-before 1700000120 \
+  --nonce 0x0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20 \
+  --json
+```
+
 ### Programmatic API
 
 ```js
-import { evaluatePaymentChallenge, verifyKiteRpcHealth } from './src/index.mjs';
+import {
+  evaluatePaymentChallenge,
+  verifyAuthorizationMatchesChallenge,
+} from './src/index.mjs';
 
 const verdict = evaluatePaymentChallenge(paymentRequiredHeaderBase64, {
   allowedNetworks: ['eip155:2366'],
@@ -84,6 +103,22 @@ const verdict = evaluatePaymentChallenge(paymentRequiredHeaderBase64, {
 
 if (!verdict.allowed) {
   console.error('Blocked:', verdict.violations);
+} else {
+  const authCheck = verifyAuthorizationMatchesChallenge(
+    {
+      from: '0x1111111111111111111111111111111111111111',
+      to: verdict.normalizedRequirement.payTo,
+      value: verdict.normalizedRequirement.amountUnits,
+      validAfter: 1700000000,
+      validBefore: 1700000060,
+      nonce: '0x0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20',
+    },
+    verdict.normalizedRequirement,
+    { nowSeconds: 1700000010 }
+  );
+  if (!authCheck.allowed) {
+    console.error('Authorization rejected:', authCheck.violations);
+  }
 }
 ```
 
@@ -93,7 +128,7 @@ if (!verdict.allowed) {
 
 ## Roadmap
 
-- EIP-712 / EIP-3009 `TransferWithAuthorization` typed-data digest calculator
+- ~~EIP-712 / EIP-3009 `TransferWithAuthorization` typed-data digest calculator~~ (implemented)
 - Kite Passport spending session budget & replay-nonce policy engine
 - `gokite-ai/kite-x402-services` `service.yaml` manifest bait-and-switch detector
 - Indirect prompt-injection & rogue-402 response sanitizer

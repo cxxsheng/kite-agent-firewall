@@ -15,8 +15,11 @@ Autonomous Agent (Kite Passport)
    │      • Exact BigInt price ceiling & safe payTo allowlist
    ├── 2. Network Verifier (implemented)
    │      • Read-only HTTPS JSON-RPC eth_chainId / eth_blockNumber
-   ├── 3. EIP-3009 Digest & Session Budget Engine (planned)
-   ├── 4. Manifest Bait-and-Switch & Response IPI Sanitizer (planned)
+   ├── 3. EIP-3009 Digest & Challenge Binding Verifier (implemented)
+   │      • Pure-Node Keccak-256 (Keccak-f[1600], 0x01 pad)
+   │      • Live-pinned Kite Mainnet USDC.e / Testnet pieUSD DOMAIN_SEPARATOR
+   │      • Pre-sign TransferWithAuthorization binding against normalized requirements
+   ├── 4. Session Budget, Manifest Bait-and-Switch & Response IPI Sanitizer (planned)
    └── 5. Local Guard Proxy, Receipt Verifier & Audit Ledger (planned)
            |
            v

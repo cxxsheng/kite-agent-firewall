@@ -17,3 +17,18 @@ export {
   decodePaymentRequiredHeader,
   evaluatePaymentChallenge,
 } from './x402-challenge-guard.mjs';
+
+export {
+  EIP712_DOMAIN_TYPEHASH,
+  TRANSFER_WITH_AUTHORIZATION_TYPEHASH,
+  KITE_MAINNET_DOMAIN_SEPARATOR,
+  KITE_TESTNET_DOMAIN_SEPARATOR,
+  MAX_UINT256,
+  hexToBytes,
+  keccak256Bytes,
+  keccak256,
+  computeEip712DomainSeparator,
+  computeTransferWithAuthorizationStructHash,
+  computeTransferWithAuthorizationDigest,
+  verifyAuthorizationMatchesChallenge,
+} from './eip3009-digest.mjs';

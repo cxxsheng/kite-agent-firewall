@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import {
+  computeTransferWithAuthorizationDigest,
   evaluatePaymentChallenge,
   verifyKiteRpcHealth,
 } from '../src/index.mjs';
@@ -30,6 +31,7 @@ function usage() {
 Usage:
   kite-firewall check-rpc [--network testnet|mainnet] [--json]
   kite-firewall inspect-challenge --header <base64> [--max-usd 1.00] [--networks eip155:2366,eip155:2368] [--allow-pay-to 0x...,0x...] [--json]
+  kite-firewall digest-eip3009 --network testnet|mainnet --from 0x... --to 0x... --value <units> --valid-after <sec> --valid-before <sec> --nonce 0x<64hex> [--json]
 `);
 }
 
@@ -87,6 +89,32 @@ async function main() {
       }
     }
     process.exit(verdict.allowed ? 0 : 1);
+  }
+
+  if (command === 'digest-eip3009') {
+    const required = ['network', 'from', 'to', 'value', 'valid-after', 'valid-before', 'nonce'];
+    const missing = required.filter((flag) => typeof args[flag] !== 'string');
+    if (missing.length > 0) {
+      console.error(`Error: missing required flags: ${missing.map((f) => `--${f}`).join(', ')}`);
+      process.exit(2);
+    }
+    const result = computeTransferWithAuthorizationDigest(args.network, {
+      from: args.from,
+      to: args.to,
+      value: args.value,
+      validAfter: args['valid-after'],
+      validBefore: args['valid-before'],
+      nonce: args.nonce,
+    });
+    if (args.json) {
+      console.log(JSON.stringify(result, null, 2));
+    } else {
+      console.log(
+        `[DIGEST] network=${args.network} domainSeparator=${result.domainSeparator} ` +
+        `structHash=${result.structHash} digest=${result.digest}`
+      );
+    }
+    process.exit(0);
   }
 
   console.error(`Unknown command: ${command}`);
