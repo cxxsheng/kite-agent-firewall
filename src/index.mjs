@@ -32,3 +32,10 @@ export {
   computeTransferWithAuthorizationDigest,
   verifyAuthorizationMatchesChallenge,
 } from './eip3009-digest.mjs';
+
+export {
+  DEFAULT_SESSION_POLICY,
+  normalizeSessionPolicy,
+  KitePassportSession,
+  createPassportSession,
+} from './session-budget.mjs';

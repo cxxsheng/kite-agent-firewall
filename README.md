@@ -87,13 +87,38 @@ node ./bin/kite-firewall.mjs digest-eip3009 \
   --json
 ```
 
+### Simulate a Kite Passport spending session
+
+Enforce exact `BigInt` per-call, per-merchant, rolling time-window, and lifetime session caps, monotonic clock checks, `validAfter`/`validBefore` skew bounds, and persistent `(authorizer, nonce)` replay prevention:
+
+```bash
+node ./bin/kite-firewall.mjs simulate-session \
+  --network testnet \
+  --call-max-usd 0.25 \
+  --window-max-usd 1.00 \
+  --session-max-usd 5.00 \
+  --spends '[{"from":"0x1111111111111111111111111111111111111111","to":"0xAbCdEf0123456789aBcDeF0123456789AbCdEf01","value":"100000000000000000","validAfter":1700000000,"validBefore":1700000120,"nonce":"0x0000000000000000000000000000000000000000000000000000000000000001","nowSeconds":1700000010}]' \
+  --json
+```
+
 ### Programmatic API
 
 ```js
 import {
+  createPassportSession,
   evaluatePaymentChallenge,
   verifyAuthorizationMatchesChallenge,
 } from './src/index.mjs';
+
+const session = createPassportSession({
+  network: 'eip155:2366',
+  perCallMaxUsd: '0.10',
+  windowMaxUsd: '1.00',
+  sessionMaxUsd: '5.00',
+  perMerchantMaxUsd: '0.50',
+  payerAddress: '0x1111111111111111111111111111111111111111',
+  allowedMerchants: ['0xAbCdEf0123456789aBcDeF0123456789AbCdEf01'],
+});
 
 const verdict = evaluatePaymentChallenge(paymentRequiredHeaderBase64, {
   allowedNetworks: ['eip155:2366'],
@@ -104,20 +129,25 @@ const verdict = evaluatePaymentChallenge(paymentRequiredHeaderBase64, {
 if (!verdict.allowed) {
   console.error('Blocked:', verdict.violations);
 } else {
+  const authorization = {
+    from: '0x1111111111111111111111111111111111111111',
+    to: verdict.normalizedRequirement.payTo,
+    value: verdict.normalizedRequirement.amountUnits,
+    validAfter: 1700000000,
+    validBefore: 1700000060,
+    nonce: '0x0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20',
+  };
   const authCheck = verifyAuthorizationMatchesChallenge(
-    {
-      from: '0x1111111111111111111111111111111111111111',
-      to: verdict.normalizedRequirement.payTo,
-      value: verdict.normalizedRequirement.amountUnits,
-      validAfter: 1700000000,
-      validBefore: 1700000060,
-      nonce: '0x0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20',
-    },
+    authorization,
     verdict.normalizedRequirement,
     { nowSeconds: 1700000010 }
   );
-  if (!authCheck.allowed) {
-    console.error('Authorization rejected:', authCheck.violations);
+  const spendCheck = session.authorizeAndRecord(authorization, {
+    nowSeconds: 1700000010,
+    normalizedRequirement: verdict.normalizedRequirement,
+  });
+  if (!authCheck.allowed || !spendCheck.allowed) {
+    console.error('Authorization rejected:', authCheck.violations, spendCheck.violations);
   }
 }
 ```
@@ -129,7 +159,7 @@ if (!verdict.allowed) {
 ## Roadmap
 
 - ~~EIP-712 / EIP-3009 `TransferWithAuthorization` typed-data digest calculator~~ (implemented)
-- Kite Passport spending session budget & replay-nonce policy engine
+- ~~Kite Passport spending session budget & replay-nonce policy engine~~ (implemented)
 - `gokite-ai/kite-x402-services` `service.yaml` manifest bait-and-switch detector
 - Indirect prompt-injection & rogue-402 response sanitizer
 - Outbound SSRF / DNS-rebinding guard for agent HTTP calls

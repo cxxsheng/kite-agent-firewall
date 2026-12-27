@@ -19,8 +19,12 @@ Autonomous Agent (Kite Passport)
    │      • Pure-Node Keccak-256 (Keccak-f[1600], 0x01 pad)
    │      • Live-pinned Kite Mainnet USDC.e / Testnet pieUSD DOMAIN_SEPARATOR
    │      • Pre-sign TransferWithAuthorization binding against normalized requirements
-   ├── 4. Session Budget, Manifest Bait-and-Switch & Response IPI Sanitizer (planned)
-   └── 5. Local Guard Proxy, Receipt Verifier & Audit Ledger (planned)
+   ├── 4. Kite Passport Session Budget & Nonce Engine (implemented)
+   │      • Exact BigInt per-call, per-merchant, rolling window, and session caps
+   │      • Monotonic clock checks and validAfter/validBefore skew guards
+   │      • Persistent (authorizer, nonce) replay prevention & session revocation
+   ├── 5. Manifest Bait-and-Switch & Response IPI Sanitizer (planned)
+   └── 6. Local Guard Proxy, Receipt Verifier & Audit Ledger (planned)
            |
            v
 Paid HTTP API (x402)  <--->  Kite Facilitator (facilitator.pieverse.io/v2)

@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import {
   computeTransferWithAuthorizationDigest,
+  createPassportSession,
   evaluatePaymentChallenge,
   verifyKiteRpcHealth,
 } from '../src/index.mjs';
@@ -32,6 +33,7 @@ Usage:
   kite-firewall check-rpc [--network testnet|mainnet] [--json]
   kite-firewall inspect-challenge --header <base64> [--max-usd 1.00] [--networks eip155:2366,eip155:2368] [--allow-pay-to 0x...,0x...] [--json]
   kite-firewall digest-eip3009 --network testnet|mainnet --from 0x... --to 0x... --value <units> --valid-after <sec> --valid-before <sec> --nonce 0x<64hex> [--json]
+  kite-firewall simulate-session --spends <json-array> [--network testnet|mainnet] [--call-max-usd 0.25] [--window-max-usd 1.00] [--session-max-usd 5.00] [--merchant-max-usd 0.50] [--window-sec 3600] [--payer 0x...] [--allow-pay-to 0x...,0x...] [--json]
 `);
 }
 
@@ -115,6 +117,88 @@ async function main() {
       );
     }
     process.exit(0);
+  }
+
+  if (command === 'simulate-session') {
+    if (typeof args.spends !== 'string') {
+      console.error('Error: --spends <json-array> is required');
+      process.exit(2);
+    }
+    let spends;
+    try {
+      spends = JSON.parse(args.spends);
+    } catch (err) {
+      console.error(`Error: invalid JSON for --spends: ${err.message}`);
+      process.exit(2);
+    }
+    if (!Array.isArray(spends)) {
+      console.error('Error: --spends must be a JSON array');
+      process.exit(2);
+    }
+
+    const policy = {};
+    if (typeof args.network === 'string') policy.network = args.network;
+    if (typeof args['call-max-usd'] === 'string') policy.perCallMaxUsd = args['call-max-usd'];
+    if (typeof args['window-max-usd'] === 'string') policy.windowMaxUsd = args['window-max-usd'];
+    if (typeof args['session-max-usd'] === 'string') policy.sessionMaxUsd = args['session-max-usd'];
+    if (typeof args['merchant-max-usd'] === 'string') policy.perMerchantMaxUsd = args['merchant-max-usd'];
+    if (typeof args['window-sec'] === 'string') {
+      if (!/^\d+$/.test(args['window-sec'])) {
+        console.error('Error: --window-sec must be a positive integer');
+        process.exit(2);
+      }
+      policy.windowSeconds = Number.parseInt(args['window-sec'], 10);
+    }
+    if (typeof args.payer === 'string') policy.payerAddress = args.payer;
+    if (typeof args['allow-pay-to'] === 'string') {
+      policy.allowedMerchants = args['allow-pay-to'].split(',').map((s) => s.trim()).filter(Boolean);
+    }
+
+    let session;
+    try {
+      session = createPassportSession(policy);
+    } catch (err) {
+      console.error(`Error: invalid session policy: ${err.message}`);
+      process.exit(2);
+    }
+
+    const results = [];
+    let allAllowed = true;
+    let lastNowSeconds;
+    for (let i = 0; i < spends.length; i++) {
+      const spend = spends[i];
+      if (!spend || typeof spend !== 'object' || Array.isArray(spend)) {
+        console.error(`Error: spend entry at index ${i} must be a JSON object`);
+        process.exit(2);
+      }
+      const { nowSeconds, ...authorization } = spend;
+      const outcome = session.authorizeAndRecord(
+        authorization,
+        nowSeconds === undefined ? {} : { nowSeconds }
+      );
+      if (!outcome.allowed) allAllowed = false;
+      if (typeof nowSeconds === 'number' && Number.isSafeInteger(nowSeconds) && nowSeconds >= 0) {
+        lastNowSeconds = nowSeconds;
+      }
+      results.push({ index: i, ...outcome });
+    }
+
+    const snapshot = session.getSnapshot(lastNowSeconds);
+    if (args.json) {
+      console.log(JSON.stringify({ ok: allAllowed, results, snapshot }, null, 2));
+    } else {
+      for (const item of results) {
+        if (item.allowed) {
+          console.log(
+            `[ALLOWED] #${item.index} digest=${item.digest} spent=${item.snapshot.totalSpentFormatted} ${item.snapshot.assetSymbol}`
+          );
+        } else {
+          const codes = item.violations.map((v) => v.code).join(', ');
+          console.error(`[BLOCKED] #${item.index} violations=${codes}`);
+        }
+      }
+    }
+    process.exit(allAllowed ? 0 : 1);
   }
 
   console.error(`Unknown command: ${command}`);
