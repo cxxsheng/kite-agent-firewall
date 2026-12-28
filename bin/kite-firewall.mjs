@@ -1,8 +1,11 @@
 #!/usr/bin/env node
+import { readFileSync } from 'node:fs';
 import {
   computeTransferWithAuthorizationDigest,
   createPassportSession,
+  detectManifestBaitAndSwitch,
   evaluatePaymentChallenge,
+  validateServiceManifest,
   verifyKiteRpcHealth,
 } from '../src/index.mjs';
 
@@ -34,7 +37,25 @@ Usage:
   kite-firewall inspect-challenge --header <base64> [--max-usd 1.00] [--networks eip155:2366,eip155:2368] [--allow-pay-to 0x...,0x...] [--json]
   kite-firewall digest-eip3009 --network testnet|mainnet --from 0x... --to 0x... --value <units> --valid-after <sec> --valid-before <sec> --nonce 0x<64hex> [--json]
   kite-firewall simulate-session --spends <json-array> [--network testnet|mainnet] [--call-max-usd 0.25] [--window-max-usd 1.00] [--session-max-usd 5.00] [--merchant-max-usd 0.50] [--window-sec 3600] [--payer 0x...] [--allow-pay-to 0x...,0x...] [--json]
+  kite-firewall validate-manifest (--file <service.yaml> | --manifest <yaml-or-json>) [--json]
+  kite-firewall verify-manifest-challenge (--file <service.yaml> | --manifest <yaml-or-json>) --header <base64> (--path </v1/...> | --url <https://...>) [--method GET] [--max-usd 1.00] [--allow-discount] [--allow-draft] [--json]
 `);
+}
+
+function loadManifestInput(args) {
+  const hasFile = typeof args.file === 'string';
+  const hasManifest = typeof args.manifest === 'string';
+  if (hasFile === hasManifest) {
+    return { error: 'Error: specify exactly one of --file <service.yaml> or --manifest <yaml-or-json>' };
+  }
+  if (hasManifest) {
+    return { raw: args.manifest };
+  }
+  try {
+    return { raw: readFileSync(args.file, 'utf8') };
+  } catch (err) {
+    return { error: `Error: unable to read manifest file "${args.file}": ${err.message}` };
+  }
 }
 
 async function main() {
@@ -199,6 +220,70 @@ async function main() {
       }
     }
     process.exit(allAllowed ? 0 : 1);
+  }
+
+  if (command === 'validate-manifest') {
+    const loaded = loadManifestInput(args);
+    if (loaded.error) {
+      console.error(loaded.error);
+      process.exit(2);
+    }
+    const result = validateServiceManifest(loaded.raw);
+    if (args.json) {
+      console.log(JSON.stringify(result, null, 2));
+    } else if (result.valid) {
+      const m = result.normalizedManifest;
+      console.log(
+        `[VALID] ${m.name} (${m.status}, ${m.network}) -> ${m.payTo} (${m.endpoints.length} endpoint(s))`
+      );
+    } else {
+      console.error('[INVALID] Service manifest rejected:');
+      for (const v of result.violations) {
+        console.error(`  - ${v.code} (${v.field}): ${v.message}`);
+      }
+    }
+    process.exit(result.valid ? 0 : 1);
+  }
+
+  if (command === 'verify-manifest-challenge') {
+    const loaded = loadManifestInput(args);
+    if (loaded.error) {
+      console.error(loaded.error);
+      process.exit(2);
+    }
+    if (typeof args.header !== 'string') {
+      console.error('Error: --header <base64> is required');
+      process.exit(2);
+    }
+    if (typeof args.path !== 'string' && typeof args.url !== 'string') {
+      console.error('Error: specify --path </v1/...> or --url <https://...>');
+      process.exit(2);
+    }
+    const requestContext = {};
+    if (typeof args.method === 'string') requestContext.method = args.method;
+    if (typeof args.path === 'string') requestContext.path = args.path;
+    if (typeof args.url === 'string') requestContext.url = args.url;
+
+    const policy = {};
+    if (typeof args['max-usd'] === 'string') policy.maxPerCallUsd = args['max-usd'];
+    if (args['allow-discount']) policy.allowDiscountedAmount = true;
+    if (args['allow-draft']) policy.allowDraftManifests = true;
+
+    const result = detectManifestBaitAndSwitch(loaded.raw, args.header, requestContext, policy);
+    if (args.json) {
+      console.log(JSON.stringify(result, null, 2));
+    } else if (result.allowed) {
+      const r = result.normalizedRequirement;
+      console.log(
+        `[ALLOWED] ${result.serviceName} ${result.matchedEndpoint.method} ${result.matchedEndpoint.path} -> ${r.amountFormatted} ${r.assetSymbol} to ${r.payTo}`
+      );
+    } else {
+      console.error('[BLOCKED] Manifest challenge verification failed:');
+      for (const v of result.violations) {
+        console.error(`  - ${v.code} (${v.field}): ${v.message}`);
+      }
+    }
+    process.exit(result.allowed ? 0 : 1);
   }
 
   console.error(`Unknown command: ${command}`);

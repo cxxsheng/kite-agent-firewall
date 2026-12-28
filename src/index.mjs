@@ -39,3 +39,13 @@ export {
   KitePassportSession,
   createPassportSession,
 } from './session-budget.mjs';
+
+export {
+  MAX_MANIFEST_YAML_BYTES,
+  SERVICE_CATEGORIES,
+  SERVICE_HTTP_METHODS,
+  SERVICE_SOURCES,
+  parseServiceManifestYaml,
+  validateServiceManifest,
+  detectManifestBaitAndSwitch,
+} from './manifest-guard.mjs';

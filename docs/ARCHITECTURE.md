@@ -23,8 +23,11 @@ Autonomous Agent (Kite Passport)
    │      • Exact BigInt per-call, per-merchant, rolling window, and session caps
    │      • Monotonic clock checks and validAfter/validBefore skew guards
    │      • Persistent (authorizer, nonce) replay prevention & session revocation
-   ├── 5. Manifest Bait-and-Switch & Response IPI Sanitizer (planned)
-   └── 6. Local Guard Proxy, Receipt Verifier & Audit Ledger (planned)
+   ├── 5. Service Manifest & Bait-and-Switch Guard (implemented)
+   │      • Safe zero-dependency YAML subset parser (blocks anchors, aliases, tags, dupes, bidi chars)
+   │      • Cross-checks catalog network, pay_to, base_url, endpoint, and exact BigInt price_usd
+   ├── 6. Response IPI Sanitizer (planned)
+   └── 7. Local Guard Proxy, Receipt Verifier & Audit Ledger (planned)
            |
            v
 Paid HTTP API (x402)  <--->  Kite Facilitator (facilitator.pieverse.io/v2)
