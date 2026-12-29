@@ -26,7 +26,10 @@ Autonomous Agent (Kite Passport)
    ├── 5. Service Manifest & Bait-and-Switch Guard (implemented)
    │      • Safe zero-dependency YAML subset parser (blocks anchors, aliases, tags, dupes, bidi chars)
    │      • Cross-checks catalog network, pay_to, base_url, endpoint, and exact BigInt price_usd
-   ├── 6. Response IPI Sanitizer (planned)
+   ├── 6. Response IPI & Rogue-402 Sanitizer (implemented)
+   │      • Strips Trojan-Source bidi controls, invisible chars, Plane-14 tag smuggling, and C0/C1 controls
+   │      • Detects spoofed LLM role delimiters, NFKC confusable overrides, and rogue x402/EIP-3009 payloads
+   │      • Supports fail-closed block/redact modes and safe <untrusted_upstream_data> wrapping
    └── 7. Local Guard Proxy, Receipt Verifier & Audit Ledger (planned)
            |
            v

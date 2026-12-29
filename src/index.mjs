@@ -49,3 +49,11 @@ export {
   validateServiceManifest,
   detectManifestBaitAndSwitch,
 } from './manifest-guard.mjs';
+
+export {
+  MAX_RESPONSE_SCAN_BYTES,
+  DEFAULT_SANITIZER_POLICY,
+  stripDangerousUnicode,
+  inspectUpstreamResponse,
+  sanitizeUpstreamResponse,
+} from './response-sanitizer.mjs';

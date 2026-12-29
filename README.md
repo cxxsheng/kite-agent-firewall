@@ -116,6 +116,20 @@ node ./bin/kite-firewall.mjs verify-manifest-challenge \
   --json
 ```
 
+### Sanitize upstream HTTP responses against indirect prompt injection
+
+Inspect or redact untrusted upstream response headers and bodies for Trojan-Source bidi controls, invisible/Plane-14 Unicode Tag smuggling, spoofed LLM role delimiters, instruction overrides, and rogue x402 / EIP-3009 directives on non-402 responses:
+
+```bash
+node ./bin/kite-firewall.mjs sanitize-response \
+  --file ./upstream-response.json \
+  --status 200 \
+  --headers '{"Content-Type":"application/json"}' \
+  --mode redact \
+  --wrap-untrusted \
+  --json
+```
+
 ### Programmatic API
 
 ```js
@@ -123,6 +137,8 @@ import {
   createPassportSession,
   detectManifestBaitAndSwitch,
   evaluatePaymentChallenge,
+  inspectUpstreamResponse,
+  sanitizeUpstreamResponse,
   verifyAuthorizationMatchesChallenge,
 } from './src/index.mjs';
 
@@ -177,7 +193,7 @@ if (!verdict.allowed) {
 - ~~EIP-712 / EIP-3009 `TransferWithAuthorization` typed-data digest calculator~~ (implemented)
 - ~~Kite Passport spending session budget & replay-nonce policy engine~~ (implemented)
 - ~~`gokite-ai/kite-x402-services` `service.yaml` manifest bait-and-switch detector~~ (implemented)
-- Indirect prompt-injection & rogue-402 response sanitizer
+- ~~Indirect prompt-injection & rogue-402 response sanitizer~~ (implemented)
 - Outbound SSRF / DNS-rebinding guard for agent HTTP calls
 - On-chain `PAYMENT-RESPONSE` receipt verifier & hash-chained audit ledger
 - Local HTTP guard proxy and red-team benchmark suite

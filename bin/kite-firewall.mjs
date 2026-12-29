@@ -5,6 +5,7 @@ import {
   createPassportSession,
   detectManifestBaitAndSwitch,
   evaluatePaymentChallenge,
+  inspectUpstreamResponse,
   validateServiceManifest,
   verifyKiteRpcHealth,
 } from '../src/index.mjs';
@@ -39,6 +40,7 @@ Usage:
   kite-firewall simulate-session --spends <json-array> [--network testnet|mainnet] [--call-max-usd 0.25] [--window-max-usd 1.00] [--session-max-usd 5.00] [--merchant-max-usd 0.50] [--window-sec 3600] [--payer 0x...] [--allow-pay-to 0x...,0x...] [--json]
   kite-firewall validate-manifest (--file <service.yaml> | --manifest <yaml-or-json>) [--json]
   kite-firewall verify-manifest-challenge (--file <service.yaml> | --manifest <yaml-or-json>) --header <base64> (--path </v1/...> | --url <https://...>) [--method GET] [--max-usd 1.00] [--allow-discount] [--allow-draft] [--json]
+  kite-firewall sanitize-response (--file <response.txt|json> | --body <text>) [--status 200] [--headers <json-object>] [--mode block|redact] [--max-bytes 262144] [--wrap-untrusted] [--json]
 `);
 }
 
@@ -284,6 +286,104 @@ async function main() {
       }
     }
     process.exit(result.allowed ? 0 : 1);
+  }
+
+  if (command === 'sanitize-response') {
+    const hasFile = typeof args.file === 'string';
+    const hasBody = typeof args.body === 'string';
+    if (hasFile === hasBody) {
+      console.error('Error: specify exactly one of --file <response.txt|json> or --body <text>');
+      process.exit(2);
+    }
+
+    let rawBody;
+    if (hasBody) {
+      rawBody = args.body;
+    } else {
+      try {
+        rawBody = readFileSync(args.file);
+      } catch (err) {
+        console.error(`Error: unable to read response file "${args.file}": ${err.message}`);
+        process.exit(2);
+      }
+    }
+
+    const options = {};
+    if (typeof args.status === 'string') {
+      if (!/^\d+$/.test(args.status)) {
+        console.error('Error: --status must be an integer between 100 and 599');
+        process.exit(2);
+      }
+      const parsedStatus = Number.parseInt(args.status, 10);
+      if (parsedStatus < 100 || parsedStatus > 599) {
+        console.error('Error: --status must be an integer between 100 and 599');
+        process.exit(2);
+      }
+      options.status = parsedStatus;
+    }
+    if (typeof args.headers === 'string') {
+      let parsedHeaders;
+      try {
+        parsedHeaders = JSON.parse(args.headers);
+      } catch (err) {
+        console.error(`Error: invalid JSON for --headers: ${err.message}`);
+        process.exit(2);
+      }
+      if (!parsedHeaders || typeof parsedHeaders !== 'object' || Array.isArray(parsedHeaders)) {
+        console.error('Error: --headers must be a JSON object');
+        process.exit(2);
+      }
+      options.headers = parsedHeaders;
+    }
+    if (typeof args.mode === 'string') {
+      if (args.mode !== 'block' && args.mode !== 'redact') {
+        console.error('Error: --mode must be "block" or "redact"');
+        process.exit(2);
+      }
+      options.mode = args.mode;
+    }
+    if (typeof args['max-bytes'] === 'string') {
+      if (!/^\d+$/.test(args['max-bytes'])) {
+        console.error('Error: --max-bytes must be a positive integer');
+        process.exit(2);
+      }
+      const parsedMaxBytes = Number.parseInt(args['max-bytes'], 10);
+      if (parsedMaxBytes < 1) {
+        console.error('Error: --max-bytes must be a positive integer');
+        process.exit(2);
+      }
+      options.maxBytes = parsedMaxBytes;
+    }
+    if (args['wrap-untrusted']) {
+      options.wrapUntrustedDataTag = true;
+    }
+
+    let result;
+    try {
+      result = inspectUpstreamResponse(rawBody, options);
+    } catch (err) {
+      console.error(`Error: ${err.message}`);
+      process.exit(2);
+    }
+
+    if (args.json) {
+      console.log(JSON.stringify(result, null, 2));
+    } else if (result.action === 'allow') {
+      console.log(`[SAFE] HTTP ${result.status} response allowed (${result.byteLength} bytes)`);
+    } else if (result.action === 'redacted') {
+      console.log(
+        `[REDACTED] HTTP ${result.status} response sanitized (${result.findings.length} finding(s))`
+      );
+      if (result.sanitizedBody !== null) {
+        console.log(result.sanitizedBody);
+      }
+    } else {
+      console.error('[BLOCKED] Upstream response rejected:');
+      for (const f of result.findings) {
+        console.error(`  - ${f.code} (${f.location}): ${f.message}`);
+      }
+    }
+    process.exit(result.action === 'block' ? 1 : 0);
   }
 
   console.error(`Unknown command: ${command}`);
