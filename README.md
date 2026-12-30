@@ -130,6 +130,24 @@ node ./bin/kite-firewall.mjs sanitize-response \
   --json
 ```
 
+### Guard outbound URLs against SSRF, DNS rebinding, and unsafe redirects
+
+Validate target URLs statically (blocking HTTP downgrades, credentials, fragments, non-allowlisted ports, local/internal hosts, and private/metadata/NAT64/6to4/Teredo/IPv4-mapped IPv4/IPv6 ranges), evaluate redirect hops, and pin single-shot DNS resolution with `--resolve`:
+
+```bash
+node ./bin/kite-firewall.mjs check-url \
+  --url "https://rpc-testnet.gokite.ai" \
+  --resolve \
+  --json
+
+node ./bin/kite-firewall.mjs check-url \
+  --url "https://api.example.com/v1/data" \
+  --redirect-location "https://cdn.example.net/v1/data" \
+  --follow-redirects \
+  --allow-cross-origin \
+  --json
+```
+
 ### Programmatic API
 
 ```js
@@ -137,6 +155,8 @@ import {
   createPassportSession,
   detectManifestBaitAndSwitch,
   evaluatePaymentChallenge,
+  guardedRequest,
+  inspectOutboundUrl,
   inspectUpstreamResponse,
   sanitizeUpstreamResponse,
   verifyAuthorizationMatchesChallenge,
@@ -194,7 +214,7 @@ if (!verdict.allowed) {
 - ~~Kite Passport spending session budget & replay-nonce policy engine~~ (implemented)
 - ~~`gokite-ai/kite-x402-services` `service.yaml` manifest bait-and-switch detector~~ (implemented)
 - ~~Indirect prompt-injection & rogue-402 response sanitizer~~ (implemented)
-- Outbound SSRF / DNS-rebinding guard for agent HTTP calls
+- ~~Outbound SSRF / DNS-rebinding guard for agent HTTP calls~~ (implemented)
 - On-chain `PAYMENT-RESPONSE` receipt verifier & hash-chained audit ledger
 - Local HTTP guard proxy and red-team benchmark suite
 

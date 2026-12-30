@@ -30,7 +30,11 @@ Autonomous Agent (Kite Passport)
    │      • Strips Trojan-Source bidi controls, invisible chars, Plane-14 tag smuggling, and C0/C1 controls
    │      • Detects spoofed LLM role delimiters, NFKC confusable overrides, and rogue x402/EIP-3009 payloads
    │      • Supports fail-closed block/redact modes and safe <untrusted_upstream_data> wrapping
-   └── 7. Local Guard Proxy, Receipt Verifier & Audit Ledger (planned)
+   ├── 7. Outbound SSRF & DNS-Rebinding Guard (implemented)
+   │      • Exact BigInt CIDR filtering across IPv4/IPv6, IMDS, NAT64, SIIT, 6to4, Teredo, and IPv4-mapped ranges
+   │      • Blocks HTTP downgrades, URL credentials, authority confusion, fragments, and unsafe redirects
+   │      • Single-shot DNS resolution pinned to the socket lookup to defeat TOCTOU DNS rebinding
+   └── 8. Local Guard Proxy, Receipt Verifier & Audit Ledger (planned)
            |
            v
 Paid HTTP API (x402)  <--->  Kite Facilitator (facilitator.pieverse.io/v2)

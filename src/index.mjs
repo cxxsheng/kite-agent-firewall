@@ -57,3 +57,15 @@ export {
   inspectUpstreamResponse,
   sanitizeUpstreamResponse,
 } from './response-sanitizer.mjs';
+
+export {
+  MAX_OUTBOUND_URL_LENGTH,
+  SENSITIVE_REDIRECT_HEADERS,
+  DEFAULT_OUTBOUND_POLICY,
+  classifyIpAddress,
+  isPublicIpAddress,
+  inspectOutboundUrl,
+  validateOutboundRedirect,
+  resolveAndValidateOutboundTarget,
+  guardedRequest,
+} from './outbound-guard.mjs';

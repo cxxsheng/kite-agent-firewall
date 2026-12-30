@@ -5,7 +5,10 @@ import {
   createPassportSession,
   detectManifestBaitAndSwitch,
   evaluatePaymentChallenge,
+  inspectOutboundUrl,
   inspectUpstreamResponse,
+  resolveAndValidateOutboundTarget,
+  validateOutboundRedirect,
   validateServiceManifest,
   verifyKiteRpcHealth,
 } from '../src/index.mjs';
@@ -41,6 +44,7 @@ Usage:
   kite-firewall validate-manifest (--file <service.yaml> | --manifest <yaml-or-json>) [--json]
   kite-firewall verify-manifest-challenge (--file <service.yaml> | --manifest <yaml-or-json>) --header <base64> (--path </v1/...> | --url <https://...>) [--method GET] [--max-usd 1.00] [--allow-discount] [--allow-draft] [--json]
   kite-firewall sanitize-response (--file <response.txt|json> | --body <text>) [--status 200] [--headers <json-object>] [--mode block|redact] [--max-bytes 262144] [--wrap-untrusted] [--json]
+  kite-firewall check-url --url <https://...> [--resolve] [--redirect-location <url>] [--redirect-status 302] [--allow-hosts a.com,*.b.com] [--blocked-hosts evil.com] [--allow-origins https://a.com] [--ports 443,8443] [--follow-redirects] [--allow-cross-origin] [--disallow-ip-literals] [--json]
 `);
 }
 
@@ -384,6 +388,114 @@ async function main() {
       }
     }
     process.exit(result.action === 'block' ? 1 : 0);
+  }
+
+  if (command === 'check-url') {
+    if (typeof args.url !== 'string') {
+      console.error('Error: --url <https://...> is required');
+      process.exit(2);
+    }
+    const policy = {};
+    if (typeof args['allow-hosts'] === 'string') {
+      policy.allowedHosts = args['allow-hosts'].split(',').map((s) => s.trim()).filter(Boolean);
+    }
+    if (typeof args['blocked-hosts'] === 'string') {
+      policy.blockedHosts = args['blocked-hosts'].split(',').map((s) => s.trim()).filter(Boolean);
+    }
+    if (typeof args['allow-origins'] === 'string') {
+      policy.allowedOrigins = args['allow-origins'].split(',').map((s) => s.trim()).filter(Boolean);
+    }
+    if (typeof args.ports === 'string') {
+      const tokens = args.ports.split(',').map((s) => s.trim()).filter(Boolean);
+      if (tokens.length === 0 || tokens.some((t) => !/^\d+$/.test(t))) {
+        console.error('Error: --ports must be a comma-separated list of integers from 1 to 65535');
+        process.exit(2);
+      }
+      const parsedPorts = tokens.map((t) => Number.parseInt(t, 10));
+      if (parsedPorts.some((p) => p < 1 || p > 65535)) {
+        console.error('Error: --ports values must be between 1 and 65535');
+        process.exit(2);
+      }
+      policy.allowedPorts = parsedPorts;
+    }
+    if (args['follow-redirects']) {
+      policy.followRedirects = true;
+    }
+    if (args['allow-cross-origin']) {
+      policy.allowCrossOriginRedirects = true;
+    }
+    if (args['disallow-ip-literals']) {
+      policy.disallowIpLiterals = true;
+    }
+
+    const hasRedirect = typeof args['redirect-location'] === 'string';
+    if (args['redirect-location'] === true) {
+      console.error('Error: --redirect-location requires a URL value');
+      process.exit(2);
+    }
+    let redirectStatus = 302;
+    if (typeof args['redirect-status'] === 'string') {
+      if (!/^\d+$/.test(args['redirect-status'])) {
+        console.error('Error: --redirect-status must be an integer between 100 and 599');
+        process.exit(2);
+      }
+      redirectStatus = Number.parseInt(args['redirect-status'], 10);
+      if (redirectStatus < 100 || redirectStatus > 599) {
+        console.error('Error: --redirect-status must be an integer between 100 and 599');
+        process.exit(2);
+      }
+    }
+
+    let result;
+    try {
+      if (hasRedirect) {
+        result = validateOutboundRedirect(
+          args.url,
+          redirectStatus,
+          args['redirect-location'],
+          policy,
+          0
+        );
+        if (result.allowed && args.resolve) {
+          const resolved = await resolveAndValidateOutboundTarget(result.targetUrl, policy);
+          result = {
+            ...result,
+            allowed: resolved.allowed,
+            resolvedAddresses: resolved.resolvedAddresses,
+            violations: resolved.violations,
+          };
+        }
+      } else if (args.resolve) {
+        const resolved = await resolveAndValidateOutboundTarget(args.url, policy);
+        const { pinnedLookup: _pinnedLookup, ...serializable } = resolved;
+        result = serializable;
+      } else {
+        result = inspectOutboundUrl(args.url, policy);
+      }
+    } catch (err) {
+      console.error(`Error: ${err.message}`);
+      process.exit(2);
+    }
+
+    if (args.json) {
+      console.log(JSON.stringify(result, null, 2));
+    } else if (result.allowed) {
+      if (hasRedirect) {
+        const stripped = result.stripSensitiveHeaders ? ' (sensitive headers stripped)' : '';
+        console.log(`[ALLOWED] redirect ${result.statusCode} -> ${result.targetUrl}${stripped}`);
+      } else {
+        const addrs = Array.isArray(result.resolvedAddresses) && result.resolvedAddresses.length > 0
+          ? ` resolved=${result.resolvedAddresses.map((r) => r.address).join(',')}`
+          : '';
+        console.log(`[ALLOWED] ${result.normalizedUrl}${addrs}`);
+      }
+    } else {
+      console.error('[BLOCKED] Outbound URL check failed:');
+      for (const v of result.violations) {
+        console.error(`  - ${v.code} (${v.field}): ${v.message}`);
+      }
+    }
+    process.exit(result.allowed ? 0 : 1);
   }
 
   console.error(`Unknown command: ${command}`);
