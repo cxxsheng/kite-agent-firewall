@@ -69,3 +69,14 @@ export {
   resolveAndValidateOutboundTarget,
   guardedRequest,
 } from './outbound-guard.mjs';
+
+export {
+  MAX_PAYMENT_RESPONSE_HEADER_BYTES,
+  ERC20_TRANSFER_TOPIC,
+  EIP3009_AUTHORIZATION_USED_TOPIC,
+  DEFAULT_RECEIPT_POLICY,
+  decodePaymentResponseHeader,
+  evaluateSettlementResponse,
+  inspectTransactionReceipt,
+  verifyPaymentReceiptOnChain,
+} from './receipt-verifier.mjs';

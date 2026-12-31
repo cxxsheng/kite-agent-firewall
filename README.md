@@ -148,6 +148,28 @@ node ./bin/kite-firewall.mjs check-url \
   --json
 ```
 
+### Verify facilitator `PAYMENT-RESPONSE` headers and on-chain receipts
+
+Decode facilitator `PAYMENT-RESPONSE` headers strictly, verify transaction status, confirmations, official Kite `USDC.e` / `pieUSD` ERC-20 `Transfer` logs, and EIP-3009 `AuthorizationUsed` logs via read-only JSON-RPC (or offline with `--receipt-file`):
+
+```bash
+node ./bin/kite-firewall.mjs verify-receipt \
+  --payment-response "<base64-PAYMENT-RESPONSE>" \
+  --receipt-file ./receipt.json \
+  --network testnet \
+  --pay-to 0xAbCdEf0123456789aBcDeF0123456789AbCdEf01 \
+  --amount-usd 0.01 \
+  --min-confirmations 1 \
+  --json
+
+node ./bin/kite-firewall.mjs verify-receipt \
+  --tx 0x<64-hex-tx-hash> \
+  --network testnet \
+  --pay-to 0xAbCdEf0123456789aBcDeF0123456789AbCdEf01 \
+  --amount-units 1000000000000000 \
+  --json
+```
+
 ### Programmatic API
 
 ```js
@@ -155,11 +177,14 @@ import {
   createPassportSession,
   detectManifestBaitAndSwitch,
   evaluatePaymentChallenge,
+  evaluateSettlementResponse,
   guardedRequest,
   inspectOutboundUrl,
+  inspectTransactionReceipt,
   inspectUpstreamResponse,
   sanitizeUpstreamResponse,
   verifyAuthorizationMatchesChallenge,
+  verifyPaymentReceiptOnChain,
 } from './src/index.mjs';
 
 const session = createPassportSession({
@@ -215,8 +240,8 @@ if (!verdict.allowed) {
 - ~~`gokite-ai/kite-x402-services` `service.yaml` manifest bait-and-switch detector~~ (implemented)
 - ~~Indirect prompt-injection & rogue-402 response sanitizer~~ (implemented)
 - ~~Outbound SSRF / DNS-rebinding guard for agent HTTP calls~~ (implemented)
-- On-chain `PAYMENT-RESPONSE` receipt verifier & hash-chained audit ledger
-- Local HTTP guard proxy and red-team benchmark suite
+- ~~On-chain `PAYMENT-RESPONSE` receipt verifier~~ (implemented)
+- Hash-chained audit ledger, local HTTP guard proxy, and red-team benchmark suite
 
 ## License
 

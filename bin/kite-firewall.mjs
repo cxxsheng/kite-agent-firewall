@@ -5,12 +5,17 @@ import {
   createPassportSession,
   detectManifestBaitAndSwitch,
   evaluatePaymentChallenge,
+  evaluateSettlementResponse,
   inspectOutboundUrl,
+  inspectTransactionReceipt,
   inspectUpstreamResponse,
   resolveAndValidateOutboundTarget,
+  resolveKiteChain,
+  usdToKiteAssetUnits,
   validateOutboundRedirect,
   validateServiceManifest,
   verifyKiteRpcHealth,
+  verifyPaymentReceiptOnChain,
 } from '../src/index.mjs';
 
 function parseArgs(argv) {
@@ -45,6 +50,7 @@ Usage:
   kite-firewall verify-manifest-challenge (--file <service.yaml> | --manifest <yaml-or-json>) --header <base64> (--path </v1/...> | --url <https://...>) [--method GET] [--max-usd 1.00] [--allow-discount] [--allow-draft] [--json]
   kite-firewall sanitize-response (--file <response.txt|json> | --body <text>) [--status 200] [--headers <json-object>] [--mode block|redact] [--max-bytes 262144] [--wrap-untrusted] [--json]
   kite-firewall check-url --url <https://...> [--resolve] [--redirect-location <url>] [--redirect-status 302] [--allow-hosts a.com,*.b.com] [--blocked-hosts evil.com] [--allow-origins https://a.com] [--ports 443,8443] [--follow-redirects] [--allow-cross-origin] [--disallow-ip-literals] [--json]
+  kite-firewall verify-receipt (--tx <0x64hex> | --payment-response <base64>) [--receipt-file <receipt.json>] [--network testnet|mainnet] --pay-to <0x...> (--amount-units <int> | --amount-usd <decimal>) [--payer <0x...>] [--nonce <0x64hex>] [--min-confirmations 1] [--latest-block <int-or-hex>] [--allow-missing-auth-log] [--rpc-url <https://...>] [--json]
 `);
 }
 
@@ -496,6 +502,144 @@ async function main() {
       }
     }
     process.exit(result.allowed ? 0 : 1);
+  }
+
+  if (command === 'verify-receipt') {
+    const hasTx = typeof args.tx === 'string';
+    const hasPaymentResponse = typeof args['payment-response'] === 'string';
+    if (hasTx === hasPaymentResponse) {
+      console.error('Error: specify exactly one of --tx <0x64hex> or --payment-response <base64>');
+      process.exit(2);
+    }
+
+    if (typeof args['pay-to'] !== 'string') {
+      console.error('Error: --pay-to <0x...> is required');
+      process.exit(2);
+    }
+
+    const hasAmountUnits = typeof args['amount-units'] === 'string';
+    const hasAmountUsd = typeof args['amount-usd'] === 'string';
+    if (hasAmountUnits === hasAmountUsd) {
+      console.error('Error: specify exactly one of --amount-units <int> or --amount-usd <decimal>');
+      process.exit(2);
+    }
+
+    let chain = null;
+    if (typeof args.network === 'string') {
+      try {
+        chain = resolveKiteChain(args.network);
+      } catch (err) {
+        console.error(`Error: ${err.message}`);
+        process.exit(2);
+      }
+    } else if (hasAmountUsd || hasTx) {
+      chain = resolveKiteChain('testnet');
+    }
+
+    let amountUnits;
+    try {
+      amountUnits = hasAmountUnits
+        ? args['amount-units']
+        : usdToKiteAssetUnits(args['amount-usd'], chain).toString();
+    } catch (err) {
+      console.error(`Error: invalid amount: ${err.message}`);
+      process.exit(2);
+    }
+
+    const expected = {
+      payTo: args['pay-to'],
+      amountUnits,
+    };
+    if (chain) expected.network = chain.network;
+    if (typeof args.payer === 'string') expected.payer = args.payer;
+    if (typeof args.nonce === 'string') expected.nonce = args.nonce;
+    if (hasTx) expected.txHash = args.tx;
+
+    const options = {};
+    if (typeof args['min-confirmations'] === 'string') {
+      if (!/^\d+$/.test(args['min-confirmations']) || args['min-confirmations'] === '0') {
+        console.error('Error: --min-confirmations must be a positive integer');
+        process.exit(2);
+      }
+      options.minConfirmations = Number.parseInt(args['min-confirmations'], 10);
+    }
+    if (typeof args['latest-block'] === 'string') {
+      if (/^\d+$/.test(args['latest-block'])) {
+        options.latestBlockNumber = BigInt(args['latest-block']);
+      } else if (/^0x(?:0|[1-9a-fA-F][0-9a-fA-F]*)$/.test(args['latest-block'])) {
+        options.latestBlockNumber = args['latest-block'];
+      } else {
+        console.error('Error: --latest-block must be a non-negative integer or canonical RPC hex quantity');
+        process.exit(2);
+      }
+    }
+    if (args['allow-missing-auth-log']) {
+      options.requireAuthorizationUsedLog = false;
+    }
+    if (typeof args['rpc-url'] === 'string') {
+      options.rpcUrl = args['rpc-url'];
+    }
+
+    let result;
+    try {
+      if (typeof args['receipt-file'] === 'string') {
+        let receipt;
+        try {
+          receipt = JSON.parse(readFileSync(args['receipt-file'], 'utf8'));
+        } catch (err) {
+          console.error(`Error: unable to read receipt JSON file "${args['receipt-file']}": ${err.message}`);
+          process.exit(2);
+        }
+
+        let settlement = null;
+        if (hasPaymentResponse) {
+          const evalResult = evaluateSettlementResponse(args['payment-response'], expected, options);
+          if (!evalResult.valid) {
+            result = {
+              verified: false,
+              violations: evalResult.violations,
+              settlement: null,
+              receiptSummary: null,
+            };
+          } else {
+            settlement = evalResult.normalizedSettlement;
+            expected.network = settlement.network;
+            expected.txHash = settlement.txHash;
+            if (!expected.payer && settlement.payer) {
+              expected.payer = settlement.payer;
+            }
+          }
+        }
+
+        if (!result) {
+          const inspection = inspectTransactionReceipt(receipt, expected, options);
+          result = { ...inspection, settlement };
+        }
+      } else {
+        const source = hasTx ? args.tx : args['payment-response'];
+        result = await verifyPaymentReceiptOnChain(source, expected, options);
+      }
+    } catch (err) {
+      console.error(`Error: ${err.message}`);
+      process.exit(2);
+    }
+
+    if (args.json) {
+      console.log(JSON.stringify(result, null, 2));
+    } else if (result.verified) {
+      const s = result.receiptSummary;
+      const conf = s.confirmations !== null ? ` confirmations=${s.confirmations}` : '';
+      console.log(
+        `[VERIFIED] ${s.network} tx=${s.txHash} ${s.amountFormatted} ${s.assetSymbol} ` +
+        `${s.from} -> ${s.to} block=${s.blockNumber}${conf}`
+      );
+    } else {
+      console.error('[BLOCKED] Payment receipt verification failed:');
+      for (const v of result.violations) {
+        console.error(`  - ${v.code} (${v.field}): ${v.message}`);
+      }
+    }
+    process.exit(result.verified ? 0 : 1);
   }
 
   console.error(`Unknown command: ${command}`);

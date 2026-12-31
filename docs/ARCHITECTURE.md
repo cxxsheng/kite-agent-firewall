@@ -34,7 +34,11 @@ Autonomous Agent (Kite Passport)
    │      • Exact BigInt CIDR filtering across IPv4/IPv6, IMDS, NAT64, SIIT, 6to4, Teredo, and IPv4-mapped ranges
    │      • Blocks HTTP downgrades, URL credentials, authority confusion, fragments, and unsafe redirects
    │      • Single-shot DNS resolution pinned to the socket lookup to defeat TOCTOU DNS rebinding
-   └── 8. Local Guard Proxy, Receipt Verifier & Audit Ledger (planned)
+   ├── 8. PAYMENT-RESPONSE & On-Chain Receipt Verifier (implemented)
+   │      • Strict base64 decoding & conflicting field rejection for facilitator PAYMENT-RESPONSE headers
+   │      • Read-only JSON-RPC eth_chainId / eth_blockNumber / eth_getTransactionReceipt with SSRF URL guard
+   │      • Official Kite USDC.e / pieUSD Transfer & EIP-3009 AuthorizationUsed log decoding and replay tracking
+   └── 9. Local Guard Proxy & Audit Ledger (planned)
            |
            v
 Paid HTTP API (x402)  <--->  Kite Facilitator (facilitator.pieverse.io/v2)
