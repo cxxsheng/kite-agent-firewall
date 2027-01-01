@@ -80,3 +80,12 @@ export {
   inspectTransactionReceipt,
   verifyPaymentReceiptOnChain,
 } from './receipt-verifier.mjs';
+
+export {
+  MAX_PROXY_REQUEST_BYTES,
+  MAX_PAYMENT_SIGNATURE_HEADER_BYTES,
+  DEFAULT_PROXY_CONFIG,
+  decodeOutgoingPaymentHeader,
+  mediateX402Exchange,
+  createGuardProxy,
+} from './guard-proxy.mjs';

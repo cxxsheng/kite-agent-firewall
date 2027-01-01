@@ -2,6 +2,7 @@
 import { readFileSync } from 'node:fs';
 import {
   computeTransferWithAuthorizationDigest,
+  createGuardProxy,
   createPassportSession,
   detectManifestBaitAndSwitch,
   evaluatePaymentChallenge,
@@ -51,6 +52,7 @@ Usage:
   kite-firewall sanitize-response (--file <response.txt|json> | --body <text>) [--status 200] [--headers <json-object>] [--mode block|redact] [--max-bytes 262144] [--wrap-untrusted] [--json]
   kite-firewall check-url --url <https://...> [--resolve] [--redirect-location <url>] [--redirect-status 302] [--allow-hosts a.com,*.b.com] [--blocked-hosts evil.com] [--allow-origins https://a.com] [--ports 443,8443] [--follow-redirects] [--allow-cross-origin] [--disallow-ip-literals] [--json]
   kite-firewall verify-receipt (--tx <0x64hex> | --payment-response <base64>) [--receipt-file <receipt.json>] [--network testnet|mainnet] --pay-to <0x...> (--amount-units <int> | --amount-usd <decimal>) [--payer <0x...>] [--nonce <0x64hex>] [--min-confirmations 1] [--latest-block <int-or-hex>] [--allow-missing-auth-log] [--rpc-url <https://...>] [--json]
+  kite-firewall proxy [--upstream <url>] [--allow-target-header] [--host 127.0.0.1] [--port 8402] [--allow-remote-bind] [--network testnet|mainnet] [--max-usd 0.25] [--window-max-usd 1.00] [--session-max-usd 5.00] [--merchant-max-usd 0.50] [--payer 0x...] [--allow-pay-to 0x...,0x...] [--manifest <service.yaml>] [--ignore-manifest-origin] [--sanitizer-mode block|redact] [--wrap-untrusted] [--allow-http-upstream] [--allow-private-upstream] [--require-challenge] [--require-payment-response] [--verify-receipt-onchain] [--rpc-url <https://...>] [--max-requests <int> | --once] [--json]
 `);
 }
 
@@ -640,6 +642,185 @@ async function main() {
       }
     }
     process.exit(result.verified ? 0 : 1);
+  }
+
+  if (command === 'proxy') {
+    const hasUpstream = typeof args.upstream === 'string';
+    const allowTargetHeader = Boolean(args['allow-target-header']);
+    if (!hasUpstream && !allowTargetHeader) {
+      console.error('Error: specify --upstream <url> and/or --allow-target-header');
+      process.exit(2);
+    }
+
+    const host = typeof args.host === 'string' ? args.host : '127.0.0.1';
+    let port = 8402;
+    if (typeof args.port === 'string') {
+      if (!/^\d+$/.test(args.port)) {
+        console.error('Error: --port must be an integer between 0 and 65535');
+        process.exit(2);
+      }
+      port = Number.parseInt(args.port, 10);
+      if (port < 0 || port > 65535) {
+        console.error('Error: --port must be an integer between 0 and 65535');
+        process.exit(2);
+      }
+    }
+
+    let maxRequests = null;
+    if (args.once && typeof args['max-requests'] === 'string') {
+      console.error('Error: specify either --once or --max-requests <int>, not both');
+      process.exit(2);
+    }
+    if (args.once) {
+      maxRequests = 1;
+    } else if (typeof args['max-requests'] === 'string') {
+      if (!/^\d+$/.test(args['max-requests']) || args['max-requests'] === '0') {
+        console.error('Error: --max-requests must be a positive integer');
+        process.exit(2);
+      }
+      maxRequests = Number.parseInt(args['max-requests'], 10);
+    }
+
+    const challengePolicy = {};
+    const sessionPolicy = {};
+    if (typeof args.network === 'string') {
+      let chain;
+      try {
+        chain = resolveKiteChain(args.network);
+      } catch (err) {
+        console.error(`Error: ${err.message}`);
+        process.exit(2);
+      }
+      challengePolicy.allowedNetworks = [chain.network];
+      sessionPolicy.network = chain.network;
+    }
+    if (typeof args['max-usd'] === 'string') {
+      challengePolicy.maxPerCallUsd = args['max-usd'];
+      sessionPolicy.perCallMaxUsd = args['max-usd'];
+    }
+    if (typeof args['window-max-usd'] === 'string') {
+      sessionPolicy.windowMaxUsd = args['window-max-usd'];
+    }
+    if (typeof args['session-max-usd'] === 'string') {
+      sessionPolicy.sessionMaxUsd = args['session-max-usd'];
+    }
+    if (typeof args['merchant-max-usd'] === 'string') {
+      sessionPolicy.perMerchantMaxUsd = args['merchant-max-usd'];
+    }
+    if (typeof args.payer === 'string') {
+      sessionPolicy.payerAddress = args.payer;
+    }
+    if (typeof args['allow-pay-to'] === 'string') {
+      const allowPayTo = args['allow-pay-to'].split(',').map((s) => s.trim()).filter(Boolean);
+      challengePolicy.allowedPayTo = allowPayTo;
+      sessionPolicy.allowedMerchants = allowPayTo;
+    }
+
+    let serviceManifest = null;
+    if (typeof args.manifest === 'string') {
+      try {
+        serviceManifest = readFileSync(args.manifest, 'utf8');
+      } catch (err) {
+        console.error(`Error: unable to read manifest file "${args.manifest}": ${err.message}`);
+        process.exit(2);
+      }
+    }
+
+    const manifestPolicy = {};
+    if (args['ignore-manifest-origin']) {
+      manifestPolicy.enforceOrigin = false;
+    }
+    if (args['allow-http-upstream']) {
+      manifestPolicy.allowInsecureHttp = true;
+    }
+
+    const sanitizerPolicy = {};
+    if (typeof args['sanitizer-mode'] === 'string') {
+      if (args['sanitizer-mode'] !== 'block' && args['sanitizer-mode'] !== 'redact') {
+        console.error('Error: --sanitizer-mode must be "block" or "redact"');
+        process.exit(2);
+      }
+      sanitizerPolicy.mode = args['sanitizer-mode'];
+    }
+    if (args['wrap-untrusted']) {
+      sanitizerPolicy.wrapUntrustedDataTag = true;
+    }
+
+    const outboundPolicy = {};
+    if (args['allow-http-upstream']) {
+      outboundPolicy.allowHttp = true;
+    }
+    if (args['allow-private-upstream']) {
+      outboundPolicy.allowPrivateNetworks = true;
+    }
+
+    const receiptPolicy = {};
+    if (typeof args['rpc-url'] === 'string') {
+      receiptPolicy.rpcUrl = args['rpc-url'];
+    }
+
+    let proxy;
+    let shuttingDown = false;
+    const shutdown = async (reason) => {
+      if (shuttingDown) return;
+      shuttingDown = true;
+      await proxy.stop();
+      const stats = proxy.getStats();
+      if (args.json) {
+        console.log(JSON.stringify({ ok: true, event: 'stopped', reason, stats }));
+      } else {
+        console.log(`[PROXY] stopped (${reason}) totalRequests=${stats.totalRequests}`);
+      }
+      process.exit(0);
+    };
+
+    try {
+      proxy = createGuardProxy({
+        host,
+        port,
+        allowRemoteBind: Boolean(args['allow-remote-bind']),
+        upstreamOrigin: hasUpstream ? args.upstream : null,
+        allowTargetHeader,
+        challengePolicy,
+        sessionPolicy,
+        serviceManifest,
+        manifestPolicy,
+        sanitizerPolicy,
+        outboundPolicy,
+        receiptPolicy,
+        requireMatchingChallenge: Boolean(args['require-challenge']),
+        requirePaymentResponseOnPaidCall: Boolean(args['require-payment-response']),
+        verifyReceiptsOnChain: Boolean(args['verify-receipt-onchain']),
+        maxRequests,
+        onMaxRequests: () => {
+          shutdown('max-requests').catch((err) => {
+            console.error(`Error: ${err.message}`);
+            process.exit(1);
+          });
+        },
+      });
+    } catch (err) {
+      console.error(`Error: ${err.message}`);
+      process.exit(2);
+    }
+
+    const info = await proxy.start();
+    if (args.json) {
+      console.log(JSON.stringify({ ok: true, event: 'listening', ...info }));
+    } else {
+      const targetDesc = info.upstreamOrigin ?? '(x-kite-target-header mode)';
+      console.log(`[PROXY] listening on ${info.listenUrl} -> ${targetDesc}`);
+    }
+
+    const onSignal = (signal) => {
+      shutdown(signal).catch((err) => {
+        console.error(`Error: ${err.message}`);
+        process.exit(1);
+      });
+    };
+    process.once('SIGINT', () => onSignal('SIGINT'));
+    process.once('SIGTERM', () => onSignal('SIGTERM'));
+    await new Promise(() => {});
   }
 
   console.error(`Unknown command: ${command}`);

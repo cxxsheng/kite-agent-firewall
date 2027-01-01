@@ -170,10 +170,27 @@ node ./bin/kite-firewall.mjs verify-receipt \
   --json
 ```
 
+### Run the local HTTP guard proxy mediating x402 flows
+
+Run a loopback-only HTTP proxy enforcing all five firewall stages (outbound `PAYMENT-SIGNATURE` challenge binding & session caps, SSRF/DNS-rebinding protection, `402 PAYMENT-REQUIRED` & optional `service.yaml` bait-and-switch checks, `PAYMENT-RESPONSE` verification, and response IPI sanitization):
+
+```bash
+node ./bin/kite-firewall.mjs proxy \
+  --upstream https://api.example.com \
+  --network testnet \
+  --max-usd 0.25 \
+  --window-max-usd 1.00 \
+  --session-max-usd 5.00 \
+  --sanitizer-mode redact \
+  --require-challenge \
+  --json
+```
+
 ### Programmatic API
 
 ```js
 import {
+  createGuardProxy,
   createPassportSession,
   detectManifestBaitAndSwitch,
   evaluatePaymentChallenge,
@@ -241,7 +258,8 @@ if (!verdict.allowed) {
 - ~~Indirect prompt-injection & rogue-402 response sanitizer~~ (implemented)
 - ~~Outbound SSRF / DNS-rebinding guard for agent HTTP calls~~ (implemented)
 - ~~On-chain `PAYMENT-RESPONSE` receipt verifier~~ (implemented)
-- Hash-chained audit ledger, local HTTP guard proxy, and red-team benchmark suite
+- ~~Local HTTP guard proxy mediating agent x402 flows~~ (implemented)
+- Hash-chained audit ledger and red-team benchmark suite
 
 ## License
 

@@ -38,7 +38,11 @@ Autonomous Agent (Kite Passport)
    │      • Strict base64 decoding & conflicting field rejection for facilitator PAYMENT-RESPONSE headers
    │      • Read-only JSON-RPC eth_chainId / eth_blockNumber / eth_getTransactionReceipt with SSRF URL guard
    │      • Official Kite USDC.e / pieUSD Transfer & EIP-3009 AuthorizationUsed log decoding and replay tracking
-   └── 9. Local Guard Proxy & Audit Ledger (planned)
+   └── 9. Local HTTP Guard Proxy (implemented)
+          • Loopback-bound HTTP proxy mediating all five firewall stages
+          • Pre-flight PAYMENT-SIGNATURE binding, session caps, & replay blocking
+          • Exposes /__kite_firewall/health telemetry and graceful shutdown
+   └── 10. Hash-Chained Audit Ledger (planned)
            |
            v
 Paid HTTP API (x402)  <--->  Kite Facilitator (facilitator.pieverse.io/v2)
