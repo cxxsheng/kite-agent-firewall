@@ -1,6 +1,7 @@
 #!/usr/bin/env node
-import { readFileSync } from 'node:fs';
+import { readFileSync, statSync } from 'node:fs';
 import {
+  MAX_LEDGER_FILE_BYTES,
   computeTransferWithAuthorizationDigest,
   createGuardProxy,
   createPassportSession,
@@ -15,6 +16,7 @@ import {
   usdToKiteAssetUnits,
   validateOutboundRedirect,
   validateServiceManifest,
+  verifyAuditLedger,
   verifyKiteRpcHealth,
   verifyPaymentReceiptOnChain,
 } from '../src/index.mjs';
@@ -52,7 +54,8 @@ Usage:
   kite-firewall sanitize-response (--file <response.txt|json> | --body <text>) [--status 200] [--headers <json-object>] [--mode block|redact] [--max-bytes 262144] [--wrap-untrusted] [--json]
   kite-firewall check-url --url <https://...> [--resolve] [--redirect-location <url>] [--redirect-status 302] [--allow-hosts a.com,*.b.com] [--blocked-hosts evil.com] [--allow-origins https://a.com] [--ports 443,8443] [--follow-redirects] [--allow-cross-origin] [--disallow-ip-literals] [--json]
   kite-firewall verify-receipt (--tx <0x64hex> | --payment-response <base64>) [--receipt-file <receipt.json>] [--network testnet|mainnet] --pay-to <0x...> (--amount-units <int> | --amount-usd <decimal>) [--payer <0x...>] [--nonce <0x64hex>] [--min-confirmations 1] [--latest-block <int-or-hex>] [--allow-missing-auth-log] [--rpc-url <https://...>] [--json]
-  kite-firewall proxy [--upstream <url>] [--allow-target-header] [--host 127.0.0.1] [--port 8402] [--allow-remote-bind] [--network testnet|mainnet] [--max-usd 0.25] [--window-max-usd 1.00] [--session-max-usd 5.00] [--merchant-max-usd 0.50] [--payer 0x...] [--allow-pay-to 0x...,0x...] [--manifest <service.yaml>] [--ignore-manifest-origin] [--sanitizer-mode block|redact] [--wrap-untrusted] [--allow-http-upstream] [--allow-private-upstream] [--require-challenge] [--require-payment-response] [--verify-receipt-onchain] [--rpc-url <https://...>] [--max-requests <int> | --once] [--json]
+  kite-firewall proxy [--upstream <url>] [--allow-target-header] [--host 127.0.0.1] [--port 8402] [--allow-remote-bind] [--network testnet|mainnet] [--max-usd 0.25] [--window-max-usd 1.00] [--session-max-usd 5.00] [--merchant-max-usd 0.50] [--payer 0x...] [--allow-pay-to 0x...,0x...] [--manifest <service.yaml>] [--ignore-manifest-origin] [--sanitizer-mode block|redact] [--wrap-untrusted] [--allow-http-upstream] [--allow-private-upstream] [--require-challenge] [--require-payment-response] [--verify-receipt-onchain] [--rpc-url <https://...>] [--audit-log <audit.jsonl>] [--audit-hmac-key <secret>] [--max-requests <int> | --once] [--json]
+  kite-firewall verify-ledger --file <audit.jsonl> [--hmac-key <secret>] [--require-hmac] [--expected-head <0x64hex>] [--require-entries] [--json]
 `);
 }
 
@@ -759,6 +762,13 @@ async function main() {
       receiptPolicy.rpcUrl = args['rpc-url'];
     }
 
+    const auditLogPath = typeof args['audit-log'] === 'string' ? args['audit-log'] : null;
+    const auditHmacKey = typeof args['audit-hmac-key'] === 'string' ? args['audit-hmac-key'] : null;
+    if (auditHmacKey !== null && auditLogPath === null) {
+      console.error('Error: --audit-hmac-key requires --audit-log <audit.jsonl>');
+      process.exit(2);
+    }
+
     let proxy;
     let shuttingDown = false;
     const shutdown = async (reason) => {
@@ -788,6 +798,8 @@ async function main() {
         sanitizerPolicy,
         outboundPolicy,
         receiptPolicy,
+        auditLogPath,
+        auditHmacKey,
         requireMatchingChallenge: Boolean(args['require-challenge']),
         requirePaymentResponseOnPaidCall: Boolean(args['require-payment-response']),
         verifyReceiptsOnChain: Boolean(args['verify-receipt-onchain']),
@@ -821,6 +833,85 @@ async function main() {
     process.once('SIGINT', () => onSignal('SIGINT'));
     process.once('SIGTERM', () => onSignal('SIGTERM'));
     await new Promise(() => {});
+  }
+
+  if (command === 'verify-ledger') {
+    if (typeof args.file !== 'string' || !args.file.trim()) {
+      console.error('Error: --file <audit.jsonl> is required');
+      process.exit(2);
+    }
+
+    let size;
+    try {
+      size = statSync(args.file).size;
+    } catch (err) {
+      console.error(`Error: unable to stat audit ledger file "${args.file}": ${err.message}`);
+      process.exit(2);
+    }
+    if (size > MAX_LEDGER_FILE_BYTES) {
+      const result = {
+        valid: false,
+        entryCount: 0,
+        headHash: null,
+        violations: [
+          {
+            code: 'LEDGER_FILE_TOO_LARGE',
+            field: 'ledger',
+            message: `Audit ledger (${size} bytes) exceeds MAX_LEDGER_FILE_BYTES (${MAX_LEDGER_FILE_BYTES})`,
+          },
+        ],
+      };
+      if (args.json) {
+        console.log(JSON.stringify(result, null, 2));
+      } else {
+        console.error(`[BLOCKED] ${result.violations[0].message}`);
+      }
+      process.exit(1);
+    }
+
+    let raw;
+    try {
+      raw = readFileSync(args.file, 'utf8');
+    } catch (err) {
+      console.error(`Error: unable to read audit ledger file "${args.file}": ${err.message}`);
+      process.exit(2);
+    }
+
+    const options = {
+      allowEmpty: !args['require-entries'],
+    };
+    if (typeof args['hmac-key'] === 'string') {
+      options.hmacKey = args['hmac-key'];
+    }
+    if (args['require-hmac']) {
+      options.requireHmac = true;
+    }
+    if (typeof args['expected-head'] === 'string') {
+      options.expectedChainHead = args['expected-head'];
+    }
+
+    let result;
+    try {
+      result = verifyAuditLedger(raw, options);
+    } catch (err) {
+      console.error(`Error: ${err.message}`);
+      process.exit(2);
+    }
+
+    if (args.json) {
+      console.log(JSON.stringify(result, null, 2));
+    } else if (result.valid) {
+      console.log(
+        `[VERIFIED] entries=${result.entryCount} head=${result.headHash} ` +
+        `settledTx=${result.settledTxHashes.length}`
+      );
+    } else {
+      console.error('[BLOCKED] Audit ledger verification failed:');
+      for (const v of result.violations) {
+        console.error(`  - ${v.code} (${v.field}): ${v.message}`);
+      }
+    }
+    process.exit(result.valid ? 0 : 1);
   }
 
   console.error(`Unknown command: ${command}`);

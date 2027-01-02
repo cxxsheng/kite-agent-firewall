@@ -42,7 +42,10 @@ Autonomous Agent (Kite Passport)
           • Loopback-bound HTTP proxy mediating all five firewall stages
           • Pre-flight PAYMENT-SIGNATURE binding, session caps, & replay blocking
           • Exposes /__kite_firewall/health telemetry and graceful shutdown
-   └── 10. Hash-Chained Audit Ledger (planned)
+   └── 10. Tamper-Evident Hash-Chained Audit Ledger (implemented)
+          • Append-only canonical JSONL chain linked with domain-separated SHA-256
+          • Optional HMAC-SHA-256 entry sealing, monotonic timestamp checks, and pinned head verification
+          • Integrated into guard proxy and exposed via `kite-firewall verify-ledger`
            |
            v
 Paid HTTP API (x402)  <--->  Kite Facilitator (facilitator.pieverse.io/v2)

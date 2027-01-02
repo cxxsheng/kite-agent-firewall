@@ -183,6 +183,21 @@ node ./bin/kite-firewall.mjs proxy \
   --session-max-usd 5.00 \
   --sanitizer-mode redact \
   --require-challenge \
+  --audit-log ./audit.jsonl \
+  --json
+```
+
+### Verify a tamper-evident hash-chained audit ledger
+
+Audit JSONL ledgers written by the proxy (or `createAuditLedger`) offline, verifying sequential numbering, monotonic timestamps, SHA-256 chain links, optional HMAC-SHA-256 seals, and pinned chain heads:
+
+```bash
+node ./bin/kite-firewall.mjs verify-ledger \
+  --file ./audit.jsonl \
+  --hmac-key "<secret>" \
+  --require-hmac \
+  --expected-head 0x<64-hex-head> \
+  --require-entries \
   --json
 ```
 
@@ -190,6 +205,7 @@ node ./bin/kite-firewall.mjs proxy \
 
 ```js
 import {
+  createAuditLedger,
   createGuardProxy,
   createPassportSession,
   detectManifestBaitAndSwitch,
@@ -200,6 +216,7 @@ import {
   inspectTransactionReceipt,
   inspectUpstreamResponse,
   sanitizeUpstreamResponse,
+  verifyAuditLedger,
   verifyAuthorizationMatchesChallenge,
   verifyPaymentReceiptOnChain,
 } from './src/index.mjs';
@@ -259,7 +276,8 @@ if (!verdict.allowed) {
 - ~~Outbound SSRF / DNS-rebinding guard for agent HTTP calls~~ (implemented)
 - ~~On-chain `PAYMENT-RESPONSE` receipt verifier~~ (implemented)
 - ~~Local HTTP guard proxy mediating agent x402 flows~~ (implemented)
-- Hash-chained audit ledger and red-team benchmark suite
+- ~~Tamper-evident hash-chained audit ledger~~ (implemented)
+- Adversarial red-team benchmark suite
 
 ## License
 

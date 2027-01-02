@@ -89,3 +89,20 @@ export {
   mediateX402Exchange,
   createGuardProxy,
 } from './guard-proxy.mjs';
+
+export {
+  AUDIT_LEDGER_VERSION,
+  GENESIS_PREV_HASH,
+  MAX_LEDGER_FILE_BYTES,
+  MAX_LEDGER_LINE_BYTES,
+  AUDIT_EVENT_TYPES,
+  AUDIT_DECISIONS,
+  canonicalizeAuditJson,
+  hashChallengePayload,
+  computeAuditEntryHash,
+  computeAuditEntryHmac,
+  parseAuditLedgerJsonl,
+  verifyAuditLedger,
+  AuditLedger,
+  createAuditLedger,
+} from './audit-ledger.mjs';

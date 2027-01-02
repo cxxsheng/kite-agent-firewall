@@ -10,7 +10,9 @@
  */
 
 import http from 'node:http';
+import { createAuditLedger, hashChallengePayload } from './audit-ledger.mjs';
 import { verifyAuthorizationMatchesChallenge } from './eip3009-digest.mjs';
+import { isValidEvmAddress } from './kite-networks.mjs';
 import {
   detectManifestBaitAndSwitch,
   validateServiceManifest,
@@ -45,6 +47,80 @@ const STRICT_BASE64_RE = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9
 const ALLOWED_METHODS = new Set(['GET', 'HEAD', 'POST']);
 const LOOPBACK_HOSTS = new Set(['127.0.0.1', '::1', '[::1]', 'localhost']);
 const CONTROL_CHAR_RE = /[\u0000-\u001f\u007f]/;
+const AUDIT_UNSAFE_STR_RE = /[\u202A-\u202E\u2066-\u2069\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/;
+const AUDIT_METHOD_RE = /^[A-Z]{2,16}$/;
+const AUDIT_NETWORK_RE = /^[A-Za-z0-9:._-]{1,64}$/;
+const AUDIT_BYTES32_RE = /^0x[0-9a-fA-F]{64}$/;
+const AUDIT_UINT_RE = /^\d+$/;
+const AUDIT_CODE_RE = /^[A-Z0-9_]{1,64}$/;
+
+function safeAuditString(value, maxLen, regex = null) {
+  if (typeof value !== 'string') return null;
+  const trimmed = value.trim();
+  if (!trimmed || trimmed.length > maxLen || AUDIT_UNSAFE_STR_RE.test(trimmed)) return null;
+  if (regex && !regex.test(trimmed)) return null;
+  return trimmed;
+}
+
+function safeAuditAddress(value) {
+  return isValidEvmAddress(value) ? value : null;
+}
+
+function safeAuditBytes32(value) {
+  if (typeof value !== 'string') return null;
+  const trimmed = value.trim();
+  return AUDIT_BYTES32_RE.test(trimmed) ? trimmed.toLowerCase() : null;
+}
+
+function safeAuditAmount(value) {
+  if (typeof value === 'bigint' && value >= 0n) return value.toString();
+  if (typeof value === 'string' && AUDIT_UINT_RE.test(value)) return value;
+  return null;
+}
+
+function collectAuditViolationCodes(violations, findings) {
+  const codes = [];
+  const seen = new Set();
+  for (const list of [violations, findings]) {
+    if (!Array.isArray(list)) continue;
+    for (const item of list) {
+      if (item && typeof item.code === 'string') {
+        const normalized = item.code.trim().toUpperCase();
+        if (AUDIT_CODE_RE.test(normalized) && !seen.has(normalized)) {
+          seen.add(normalized);
+          codes.push(normalized);
+        }
+      }
+    }
+  }
+  return codes;
+}
+
+function recordExchangeAudit(auditLedger, context, result, extraFindings = null) {
+  if (!auditLedger) return;
+  const rawMethod = typeof context.method === 'string' ? context.method.trim().toUpperCase() : '';
+  auditLedger.append({
+    eventType: 'exchange',
+    decision: result.decision,
+    stage: result.stage,
+    method: AUDIT_METHOD_RE.test(rawMethod) ? rawMethod : null,
+    targetUrl: safeAuditString(context.targetUrl, 2048),
+    statusCode:
+      Number.isInteger(result.statusCode) && result.statusCode >= 100 && result.statusCode <= 599
+        ? result.statusCode
+        : null,
+    network: safeAuditString(context.network, 64, AUDIT_NETWORK_RE),
+    payer: safeAuditAddress(context.payer),
+    payTo: safeAuditAddress(context.payTo),
+    amountUnits: safeAuditAmount(context.amountUnits),
+    txHash: safeAuditBytes32(context.txHash),
+    nonce: safeAuditBytes32(context.nonce),
+    authorizationDigest: safeAuditBytes32(context.authorizationDigest),
+    challengeHash: safeAuditBytes32(context.challengeHash),
+    violationCodes: collectAuditViolationCodes(result.violations, extraFindings),
+    metadata: null,
+  });
+}
 
 const HOP_BY_HOP_REQUEST_HEADERS = new Set([
   'connection',
@@ -568,6 +644,7 @@ export async function mediateX402Exchange(requestInput, runtimeConfig = {}) {
     ? runtimeConfig.receiptExpected
     : {};
   const serviceManifest = runtimeConfig.serviceManifest ?? null;
+  const auditLedger = runtimeConfig.auditLedger ?? null;
 
   const parsedUpstream = normalizeUpstreamOrigin(runtimeConfig.upstreamOrigin);
   const method = typeof requestInput.method === 'string'
@@ -577,6 +654,23 @@ export async function mediateX402Exchange(requestInput, runtimeConfig = {}) {
   const headers = normalizeInboundHeaders(requestInput.headers);
   const nowSeconds = requestInput.nowSeconds;
   const rawBody = requestInput.body;
+
+  const auditContext = {
+    method,
+    targetUrl: null,
+    network: null,
+    payer: null,
+    payTo: null,
+    amountUnits: null,
+    txHash: null,
+    nonce: null,
+    authorizationDigest: null,
+    challengeHash: null,
+  };
+  const finalizeExchange = (result, extraFindings = null) => {
+    recordExchangeAudit(auditLedger, auditContext, result, extraFindings);
+    return result;
+  };
 
   stats.totalRequests += 1;
 
@@ -591,6 +685,7 @@ export async function mediateX402Exchange(requestInput, runtimeConfig = {}) {
         ok: true,
         stats: { ...stats },
         sessionSnapshot: snapshot,
+        ...(auditLedger ? { auditSummary: auditLedger.getSummary() } : {}),
       },
       'health',
       'health'
@@ -598,45 +693,54 @@ export async function mediateX402Exchange(requestInput, runtimeConfig = {}) {
   }
 
   if (!ALLOWED_METHODS.has(method)) {
-    return blockedResponse(405, 'inbound_request', [
-      makeViolation(
-        'DISALLOWED_HTTP_METHOD',
-        'method',
-        `HTTP method "${method || '(empty)'}" is not permitted`
-      ),
-    ]);
+    return finalizeExchange(
+      blockedResponse(405, 'inbound_request', [
+        makeViolation(
+          'DISALLOWED_HTTP_METHOD',
+          'method',
+          `HTTP method "${method || '(empty)'}" is not permitted`
+        ),
+      ])
+    );
   }
 
   const bodyBytes = extractByteLength(rawBody);
   if (bodyBytes < 0) {
-    return blockedResponse(400, 'inbound_request', [
-      makeViolation('INVALID_REQUEST_BODY', 'body', 'Request body must be a string or Buffer'),
-    ]);
+    return finalizeExchange(
+      blockedResponse(400, 'inbound_request', [
+        makeViolation('INVALID_REQUEST_BODY', 'body', 'Request body must be a string or Buffer'),
+      ])
+    );
   }
   if (bodyBytes > maxRequestBytes) {
-    return blockedResponse(413, 'inbound_request', [
-      makeViolation(
-        'REQUEST_BODY_TOO_LARGE',
-        'body',
-        `Request body (${bodyBytes} bytes) exceeds maxRequestBytes (${maxRequestBytes})`
-      ),
-    ]);
+    return finalizeExchange(
+      blockedResponse(413, 'inbound_request', [
+        makeViolation(
+          'REQUEST_BODY_TOO_LARGE',
+          'body',
+          `Request body (${bodyBytes} bytes) exceeds maxRequestBytes (${maxRequestBytes})`
+        ),
+      ])
+    );
   }
   if (bodyBytes > 0 && method !== 'POST') {
-    return blockedResponse(400, 'inbound_request', [
-      makeViolation(
-        'UNEXPECTED_REQUEST_BODY',
-        'body',
-        `Request body is not permitted for HTTP ${method}`
-      ),
-    ]);
+    return finalizeExchange(
+      blockedResponse(400, 'inbound_request', [
+        makeViolation(
+          'UNEXPECTED_REQUEST_BODY',
+          'body',
+          `Request body is not permitted for HTTP ${method}`
+        ),
+      ])
+    );
   }
 
   const targetResolution = resolveRequestTarget(rawPath, headers, parsedUpstream, allowTargetHeader);
   if (!targetResolution.ok) {
-    return blockedResponse(400, 'inbound_request', targetResolution.violations);
+    return finalizeExchange(blockedResponse(400, 'inbound_request', targetResolution.violations));
   }
   const targetUrl = targetResolution.targetUrl;
+  auditContext.targetUrl = targetUrl;
   const cacheKey = normalizeChallengeKey(method, targetUrl);
 
   // Stage 1: Outbound PAYMENT-SIGNATURE / X-PAYMENT binding & session caps
@@ -644,25 +748,37 @@ export async function mediateX402Exchange(requestInput, runtimeConfig = {}) {
   const paymentHeader = extractSinglePaymentHeader(headers);
   if (paymentHeader.violations.length > 0) {
     stats.blockedPayments += 1;
-    return blockedResponse(403, 'outbound_payment', paymentHeader.violations);
+    return finalizeExchange(blockedResponse(403, 'outbound_payment', paymentHeader.violations));
   }
   if (paymentHeader.present) {
     const decoded = decodeOutgoingPaymentHeader(paymentHeader.headerValue);
     if (!decoded.ok) {
       stats.blockedPayments += 1;
-      return blockedResponse(403, 'outbound_payment', decoded.violations);
+      return finalizeExchange(blockedResponse(403, 'outbound_payment', decoded.violations));
     }
 
     const cachedRequirement = challengeCache.get(cacheKey) ?? null;
+    auditContext.network =
+      cachedRequirement?.network ??
+      session?.getSnapshot(0)?.network ??
+      decoded.accepted?.network ??
+      null;
+    auditContext.payer = decoded.authorization.from ?? null;
+    auditContext.payTo = decoded.authorization.to ?? null;
+    auditContext.amountUnits = decoded.authorization.value ?? null;
+    auditContext.nonce = decoded.authorization.nonce ?? null;
+
     if (requireMatchingChallenge && !cachedRequirement) {
       stats.blockedPayments += 1;
-      return blockedResponse(403, 'outbound_payment', [
-        makeViolation(
-          'UNSOLICITED_PAYMENT_SIGNATURE',
-          'PAYMENT-SIGNATURE',
-          'No approved HTTP 402 challenge is cached for this method and target URL'
-        ),
-      ]);
+      return finalizeExchange(
+        blockedResponse(403, 'outbound_payment', [
+          makeViolation(
+            'UNSOLICITED_PAYMENT_SIGNATURE',
+            'PAYMENT-SIGNATURE',
+            'No approved HTTP 402 challenge is cached for this method and target URL'
+          ),
+        ])
+      );
     }
 
     let matchResult = null;
@@ -673,9 +789,12 @@ export async function mediateX402Exchange(requestInput, runtimeConfig = {}) {
         cachedRequirement,
         matchOptions
       );
+      if (matchResult.digest) {
+        auditContext.authorizationDigest = matchResult.digest;
+      }
       if (!matchResult.allowed) {
         stats.blockedPayments += 1;
-        return blockedResponse(403, 'outbound_payment', matchResult.violations);
+        return finalizeExchange(blockedResponse(403, 'outbound_payment', matchResult.violations));
       }
     }
 
@@ -685,9 +804,12 @@ export async function mediateX402Exchange(requestInput, runtimeConfig = {}) {
       if (nowSeconds !== undefined) spendOptions.nowSeconds = nowSeconds;
       if (cachedRequirement) spendOptions.normalizedRequirement = cachedRequirement;
       spendResult = session.authorizeAndRecord(decoded.authorization, spendOptions);
+      if (spendResult.digest) {
+        auditContext.authorizationDigest = spendResult.digest;
+      }
       if (!spendResult.allowed) {
         stats.blockedPayments += 1;
-        return blockedResponse(403, 'outbound_payment', spendResult.violations);
+        return finalizeExchange(blockedResponse(403, 'outbound_payment', spendResult.violations));
       }
     }
 
@@ -727,18 +849,23 @@ export async function mediateX402Exchange(requestInput, runtimeConfig = {}) {
     const violations = Array.isArray(err?.violations) ? err.violations : null;
     if (violations && violations.some((v) => v.code === 'RESPONSE_TOO_LARGE')) {
       stats.blockedResponses += 1;
-      return blockedResponse(502, 'upstream_response', violations);
+      return finalizeExchange(blockedResponse(502, 'upstream_response', violations));
     }
     if (violations) {
       stats.blockedOutbound += 1;
-      return blockedResponse(403, 'outbound_target', violations);
+      return finalizeExchange(blockedResponse(403, 'outbound_target', violations));
     }
     stats.upstreamErrors += 1;
-    return blockedResponse(502, 'upstream_transport', [
-      makeViolation('UPSTREAM_REQUEST_FAILED', 'upstream', err.message),
-    ]);
+    return finalizeExchange(
+      blockedResponse(502, 'upstream_transport', [
+        makeViolation('UPSTREAM_REQUEST_FAILED', 'upstream', err.message),
+      ])
+    );
   }
 
+  if (upstreamResponse.finalUrl) {
+    auditContext.targetUrl = upstreamResponse.finalUrl;
+  }
   const upstreamHeaders = normalizeInboundHeaders(upstreamResponse.headers);
 
   // Stage 3: Upstream HTTP 402 challenge & manifest bait-and-switch guard
@@ -746,14 +873,17 @@ export async function mediateX402Exchange(requestInput, runtimeConfig = {}) {
     const challengeHeader = upstreamHeaders['payment-required'];
     if (typeof challengeHeader !== 'string' || !challengeHeader.trim()) {
       stats.blockedChallenges += 1;
-      return blockedResponse(502, 'payment_challenge', [
-        makeViolation(
-          'MISSING_CHALLENGE_HEADER',
-          'PAYMENT-REQUIRED',
-          'HTTP 402 response is missing a single PAYMENT-REQUIRED header'
-        ),
-      ]);
+      return finalizeExchange(
+        blockedResponse(502, 'payment_challenge', [
+          makeViolation(
+            'MISSING_CHALLENGE_HEADER',
+            'PAYMENT-REQUIRED',
+            'HTTP 402 response is missing a single PAYMENT-REQUIRED header'
+          ),
+        ])
+      );
     }
+    auditContext.challengeHash = hashChallengePayload(challengeHeader);
 
     let verdict;
     if (serviceManifest !== null) {
@@ -784,8 +914,12 @@ export async function mediateX402Exchange(requestInput, runtimeConfig = {}) {
 
     if (!verdict.allowed) {
       stats.blockedChallenges += 1;
-      return blockedResponse(502, 'payment_challenge', verdict.violations);
+      return finalizeExchange(blockedResponse(502, 'payment_challenge', verdict.violations));
     }
+
+    auditContext.network = verdict.normalizedRequirement.network;
+    auditContext.payTo = verdict.normalizedRequirement.payTo;
+    auditContext.amountUnits = verdict.normalizedRequirement.amountUnits;
 
     const sanitized402 = inspectUpstreamResponse(upstreamResponse.body, {
       status: 402,
@@ -794,9 +928,12 @@ export async function mediateX402Exchange(requestInput, runtimeConfig = {}) {
     });
     if (sanitized402.action === 'block') {
       stats.blockedResponses += 1;
-      return blockedResponse(502, 'upstream_response', [], {
-        findings: sanitized402.findings,
-      });
+      return finalizeExchange(
+        blockedResponse(502, 'upstream_response', [], {
+          findings: sanitized402.findings,
+        }),
+        sanitized402.findings
+      );
     }
 
     const finalCacheKey = normalizeChallengeKey(method, upstreamResponse.finalUrl);
@@ -818,27 +955,32 @@ export async function mediateX402Exchange(requestInput, runtimeConfig = {}) {
     responseHeaders['x-kite-firewall-decision'] = 'challenge-approved';
     responseHeaders['x-kite-firewall-stage'] = 'payment_challenge';
 
-    return {
-      statusCode: 402,
-      headers: responseHeaders,
-      body: method === 'HEAD' ? '' : (sanitized402.sanitizedBody ?? ''),
-      decision: 'challenge-approved',
-      stage: 'payment_challenge',
-      violations: [],
-    };
+    return finalizeExchange(
+      {
+        statusCode: 402,
+        headers: responseHeaders,
+        body: method === 'HEAD' ? '' : (sanitized402.sanitizedBody ?? ''),
+        decision: 'challenge-approved',
+        stage: 'payment_challenge',
+        violations: [],
+      },
+      sanitized402.findings
+    );
   }
 
   // Stage 4: Facilitator PAYMENT-RESPONSE settlement & optional on-chain receipt check
   const paymentResponseRaw = upstreamHeaders['payment-response'];
   if (Array.isArray(paymentResponseRaw)) {
     stats.blockedReceipts += 1;
-    return blockedResponse(502, 'settlement_receipt', [
-      makeViolation(
-        'MALFORMED_PAYMENT_RESPONSE',
-        'PAYMENT-RESPONSE',
-        'Multiple PAYMENT-RESPONSE header values are not permitted'
-      ),
-    ]);
+    return finalizeExchange(
+      blockedResponse(502, 'settlement_receipt', [
+        makeViolation(
+          'MALFORMED_PAYMENT_RESPONSE',
+          'PAYMENT-RESPONSE',
+          'Multiple PAYMENT-RESPONSE header values are not permitted'
+        ),
+      ])
+    );
   }
   const hasPaymentResponse =
     typeof paymentResponseRaw === 'string' && paymentResponseRaw.trim().length > 0;
@@ -851,13 +993,15 @@ export async function mediateX402Exchange(requestInput, runtimeConfig = {}) {
     !hasPaymentResponse
   ) {
     stats.blockedReceipts += 1;
-    return blockedResponse(502, 'settlement_receipt', [
-      makeViolation(
-        'MISSING_PAYMENT_RESPONSE',
-        'PAYMENT-RESPONSE',
-        'Paid upstream response is missing required PAYMENT-RESPONSE header'
-      ),
-    ]);
+    return finalizeExchange(
+      blockedResponse(502, 'settlement_receipt', [
+        makeViolation(
+          'MISSING_PAYMENT_RESPONSE',
+          'PAYMENT-RESPONSE',
+          'Paid upstream response is missing required PAYMENT-RESPONSE header'
+        ),
+      ])
+    );
   }
 
   if (hasPaymentResponse) {
@@ -892,9 +1036,14 @@ export async function mediateX402Exchange(requestInput, runtimeConfig = {}) {
           ...(runtimeConfig.fetchImpl !== undefined ? { fetchImpl: runtimeConfig.fetchImpl } : {}),
         }
       );
+      if (onChain.settlement) {
+        if (onChain.settlement.txHash) auditContext.txHash = onChain.settlement.txHash;
+        if (onChain.settlement.network) auditContext.network = onChain.settlement.network;
+        if (onChain.settlement.payer) auditContext.payer = onChain.settlement.payer;
+      }
       if (!onChain.verified) {
         stats.blockedReceipts += 1;
-        return blockedResponse(502, 'settlement_receipt', onChain.violations);
+        return finalizeExchange(blockedResponse(502, 'settlement_receipt', onChain.violations));
       }
     } else {
       let offChain;
@@ -906,13 +1055,26 @@ export async function mediateX402Exchange(requestInput, runtimeConfig = {}) {
         );
       } catch (err) {
         stats.blockedReceipts += 1;
-        return blockedResponse(502, 'settlement_receipt', [
-          makeViolation('MALFORMED_PAYMENT_RESPONSE', 'PAYMENT-RESPONSE', err.message),
-        ]);
+        return finalizeExchange(
+          blockedResponse(502, 'settlement_receipt', [
+            makeViolation('MALFORMED_PAYMENT_RESPONSE', 'PAYMENT-RESPONSE', err.message),
+          ])
+        );
+      }
+      if (offChain.normalizedSettlement) {
+        if (offChain.normalizedSettlement.txHash) {
+          auditContext.txHash = offChain.normalizedSettlement.txHash;
+        }
+        if (offChain.normalizedSettlement.network) {
+          auditContext.network = offChain.normalizedSettlement.network;
+        }
+        if (offChain.normalizedSettlement.payer) {
+          auditContext.payer = offChain.normalizedSettlement.payer;
+        }
       }
       if (!offChain.valid) {
         stats.blockedReceipts += 1;
-        return blockedResponse(502, 'settlement_receipt', offChain.violations);
+        return finalizeExchange(blockedResponse(502, 'settlement_receipt', offChain.violations));
       }
     }
     stats.verifiedReceipts += 1;
@@ -926,9 +1088,12 @@ export async function mediateX402Exchange(requestInput, runtimeConfig = {}) {
   });
   if (sanitized.action === 'block') {
     stats.blockedResponses += 1;
-    return blockedResponse(502, 'upstream_response', [], {
-      findings: sanitized.findings,
-    });
+    return finalizeExchange(
+      blockedResponse(502, 'upstream_response', [], {
+        findings: sanitized.findings,
+      }),
+      sanitized.findings
+    );
   }
 
   stats.allowedResponses += 1;
@@ -951,14 +1116,17 @@ export async function mediateX402Exchange(requestInput, runtimeConfig = {}) {
   responseHeaders['x-kite-firewall-decision'] = decision;
   responseHeaders['x-kite-firewall-stage'] = 'upstream_response';
 
-  return {
-    statusCode: upstreamResponse.statusCode,
-    headers: responseHeaders,
-    body: method === 'HEAD' ? '' : (sanitized.sanitizedBody ?? ''),
-    decision,
-    stage: 'upstream_response',
-    violations: [],
-  };
+  return finalizeExchange(
+    {
+      statusCode: upstreamResponse.statusCode,
+      headers: responseHeaders,
+      body: method === 'HEAD' ? '' : (sanitized.sanitizedBody ?? ''),
+      decision,
+      stage: 'upstream_response',
+      violations: [],
+    },
+    sanitized.findings
+  );
 }
 
 function readIncomingBody(req, maxBytes) {
@@ -1064,6 +1232,24 @@ export function createGuardProxy(configInput = {}) {
       ? createPassportSession(configInput.sessionPolicy)
       : null;
 
+  const hasAuditLedger = configInput.auditLedger !== undefined && configInput.auditLedger !== null;
+  const hasAuditLogPath = configInput.auditLogPath !== undefined && configInput.auditLogPath !== null;
+  const hasAuditHmacKey = configInput.auditHmacKey !== undefined && configInput.auditHmacKey !== null;
+  if (hasAuditLedger && hasAuditLogPath) {
+    throw new RangeError('Specify either auditLedger or auditLogPath, not both');
+  }
+  if (hasAuditHmacKey && !hasAuditLogPath) {
+    throw new RangeError('auditHmacKey requires auditLogPath');
+  }
+  const auditLedger = hasAuditLedger
+    ? configInput.auditLedger
+    : hasAuditLogPath
+      ? createAuditLedger({
+          filePath: configInput.auditLogPath,
+          hmacKey: hasAuditHmacKey ? configInput.auditHmacKey : null,
+        })
+      : null;
+
   const challengeCache = new Map();
   const stats = createInitialStats();
   const sockets = new Set();
@@ -1086,6 +1272,7 @@ export function createGuardProxy(configInput = {}) {
     challengeCache,
     stats,
     session,
+    auditLedger,
     serviceManifest: configInput.serviceManifest ?? null,
     challengePolicy: configInput.challengePolicy,
     outboundPolicy: configInput.outboundPolicy,
@@ -1112,6 +1299,7 @@ export function createGuardProxy(configInput = {}) {
           : blockedResponse(400, 'inbound_request', [
               makeViolation('INVALID_REQUEST_BODY', 'body', err.message),
             ]);
+        recordExchangeAudit(auditLedger, { method: req.method, targetUrl: null }, result);
         const payload = Buffer.from(result.body, 'utf8');
         res.writeHead(result.statusCode, {
           ...result.headers,
@@ -1227,6 +1415,8 @@ export function createGuardProxy(configInput = {}) {
       session
         ? (nowSeconds !== undefined ? session.getSnapshot(nowSeconds) : session.getSnapshot())
         : null,
+    getAuditSummary: () => (auditLedger ? auditLedger.getSummary() : null),
+    getAuditLedger: () => auditLedger,
     clearChallengeCache: () => challengeCache.clear(),
   };
 }
